@@ -24,40 +24,49 @@ DASHBOARD_HTML = """
   .status { font-size: 12px; color: #27ae60; display: flex; align-items: center; gap: 8px; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: #27ae60; animation: pulse 1.5s infinite; }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
-  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; padding: 24px 32px; }
-  .camera-card { background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 20px; transition: all 0.3s; }
-  .camera-card.alert { border-color: #e74c3c; background: #1a0808; animation: flash 0.5s ease-in-out; }
-  @keyframes flash { 0%{background:#3d0000} 100%{background:#1a0808} }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding: 24px 32px; }
+  .stat { background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 16px; text-align: center; }
+  .stat-val { font-size: 32px; font-weight: bold; }
+  .stat-label { font-size: 11px; color: #888; margin-top: 4px; letter-spacing: 1px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; padding: 0 32px 24px; }
+  .camera-card { background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 20px; transition: all 0.3s; min-height: 160px; }
+  .camera-card.alert { border-color: #e74c3c; background: #1a0808; animation: flash 0.4s ease-in-out; }
+  .camera-card.tampered { border-color: #f39c12; background: #1a1200; animation: flash 0.4s ease-in-out; }
+  @keyframes flash { 0%{opacity:0.3} 100%{opacity:1} }
   .cam-id { font-size: 11px; color: #888; margin-bottom: 8px; letter-spacing: 1px; }
   .cam-status { font-size: 14px; color: #27ae60; }
   .cam-status.danger { color: #e74c3c; font-weight: bold; }
-  .event-type { font-size: 28px; font-weight: bold; color: #e74c3c; margin: 8px 0; }
-  .confidence { font-size: 13px; color: #f39c12; }
-  .proof { font-size: 10px; color: #555; margin-top: 8px; word-break: break-all; }
-  .verified { font-size: 11px; margin-top: 6px; padding: 3px 8px; border-radius: 4px; display: inline-block; }
-  .verified.valid { background: #0d2b1a; color: #27ae60; border: 1px solid #27ae60; }
-  .verified.invalid { background: #2b0d0d; color: #e74c3c; border: 1px solid #e74c3c; }
-  .log { margin: 0 32px 32px; background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 20px; max-height: 240px; overflow-y: auto; }
+  .cam-status.warn { color: #f39c12; font-weight: bold; }
+  .event-type { font-size: 36px; font-weight: bold; color: #e74c3c; margin: 8px 0; }
+  .event-type.tamper-text { color: #f39c12; }
+  .confidence { font-size: 13px; color: #f39c12; margin-bottom: 6px; }
+  .timestamp { font-size: 11px; color: #555; margin-bottom: 8px; }
+  .proof { font-size: 10px; color: #444; word-break: break-all; margin-bottom: 8px; }
+  .verified { font-size: 11px; padding: 4px 10px; border-radius: 4px; display: inline-block; font-weight: bold; }
+  .verified.valid   { background: #0d2b1a; color: #27ae60; border: 1px solid #27ae60; }
+  .verified.invalid { background: #2b1a00; color: #f39c12; border: 1px solid #f39c12; }
+  .log { margin: 0 32px 32px; background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 20px; max-height: 200px; overflow-y: auto; }
   .log-title { font-size: 11px; color: #888; letter-spacing: 1px; margin-bottom: 12px; }
-  .log-entry { font-size: 12px; color: #aaa; padding: 4px 0; border-bottom: 1px solid #1a1a2e; }
-  .log-entry span { color: #e74c3c; }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding: 0 32px 24px; }
-  .stat { background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 16px; text-align: center; }
-  .stat-val { font-size: 32px; font-weight: bold; color: #fff; }
-  .stat-label { font-size: 11px; color: #888; margin-top: 4px; }
-  #total { color: #e74c3c; }
-  #verified-count { color: #27ae60; }
+  .log-entry { font-size: 12px; color: #aaa; padding: 5px 0; border-bottom: 1px solid #1a1a2e; display: flex; gap: 8px; }
+  .log-entry .time { color: #555; min-width: 90px; }
+  .log-entry .etype { min-width: 80px; }
+  .log-entry .etype.punch  { color: #e74c3c; }
+  .log-entry .etype.kick   { color: #e67e22; }
+  .log-entry .etype.tackle { color: #9b59b6; }
+  .log-entry .etype.tamper { color: #f39c12; }
+  .log-entry .vstatus.valid   { color: #27ae60; }
+  .log-entry .vstatus.invalid { color: #f39c12; }
 </style>
 </head>
 <body>
 <div class="header">
   <div class="logo">VISION<span>-ZERO</span></div>
-  <div class="status"><div class="dot"></div>LIVE MONITORING — ZK-KINEMATIC PIPELINE ACTIVE</div>
+  <div class="status"><div class="dot"></div>LIVE — ZK-KINEMATIC PIPELINE ACTIVE</div>
 </div>
 
 <div class="stats">
-  <div class="stat"><div class="stat-val" id="total">0</div><div class="stat-label">TOTAL THREATS</div></div>
-  <div class="stat"><div class="stat-val" id="verified-count">0</div><div class="stat-label">VERIFIED VALID</div></div>
+  <div class="stat"><div class="stat-val" id="total" style="color:#e74c3c">0</div><div class="stat-label">TOTAL THREATS</div></div>
+  <div class="stat"><div class="stat-val" id="verified-count" style="color:#27ae60">0</div><div class="stat-label">VERIFIED VALID</div></div>
   <div class="stat"><div class="stat-val" id="tampered-count" style="color:#f39c12">0</div><div class="stat-label">TAMPERED PROOFS</div></div>
   <div class="stat"><div class="stat-val" id="cam-count" style="color:#3498db">3</div><div class="stat-label">CAMERAS ONLINE</div></div>
 </div>
@@ -87,30 +96,52 @@ DASHBOARD_HTML = """
   const socket = io();
   let total = 0, verified = 0, tampered = 0;
 
+  function now() {
+    return new Date().toLocaleTimeString('en-IN', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+  }
+
   socket.on('alert', function(data) {
     total++;
     document.getElementById('total').textContent = total;
 
+    const isTamper = !data.verified;
     const card = document.getElementById('card-' + data.location);
+
     if (card) {
-      card.classList.add('alert');
+      card.className = 'camera-card ' + (isTamper ? 'tampered' : 'alert');
       card.innerHTML = `
-        <div class="cam-id">CAMERA NODE — ${data.location.replace('_', ' ').toUpperCase()}</div>
-        <div class="cam-status danger">THREAT DETECTED</div>
-        <div class="event-type">${data.event_type || 'ASSAULT'}</div>
+        <div class="cam-id">CAMERA NODE — ${data.location.replace(/_/g,' ').toUpperCase()}</div>
+        <div class="cam-status ${isTamper ? 'warn' : 'danger'}">${isTamper ? 'TAMPER ATTEMPT' : 'THREAT DETECTED'}</div>
+        <div class="event-type ${isTamper ? 'tamper-text' : ''}">${data.event_type || 'ASSAULT'}</div>
         <div class="confidence">Confidence: ${data.confidence || '---'}%</div>
+        <div class="timestamp">Detected at: ${now()}</div>
         <div class="proof">ZK: ${data.zk_proof}</div>
         <div class="verified ${data.verified ? 'valid' : 'invalid'}">${data.verified ? 'PROOF VALID' : 'PROOF TAMPERED'}</div>
       `;
+
       if (data.verified) { verified++; document.getElementById('verified-count').textContent = verified; }
-      else { tampered++; document.getElementById('tampered-count').textContent = tampered; }
-      setTimeout(() => { card.classList.remove('alert'); }, 3000);
+      else               { tampered++; document.getElementById('tampered-count').textContent = tampered; }
+
+      setTimeout(() => {
+        card.className = 'camera-card';
+        card.innerHTML = '<div class="cam-id">CAMERA NODE — ' + data.location.replace(/_/g,' ').toUpperCase() + '</div><div class="cam-status">MONITORING</div>';
+      }, 5000);
     }
+
+    const eclass = (data.event_type || '').toLowerCase().includes('tamper') ? 'tamper' :
+                   (data.event_type || '').toLowerCase().includes('punch')  ? 'punch'  :
+                   (data.event_type || '').toLowerCase().includes('kick')   ? 'kick'   : 'tackle';
 
     const log = document.getElementById('log-entries');
     const entry = document.createElement('div');
     entry.className = 'log-entry';
-    entry.innerHTML = `[${new Date().toLocaleTimeString()}] <span>${data.event_type || 'ASSAULT'}</span> @ ${data.location} — ZK: ${data.zk_proof.substring(0,18)}... — ${data.verified ? 'VALID' : 'TAMPERED'}`;
+    entry.innerHTML = `
+      <span class="time">${now()}</span>
+      <span class="etype ${eclass}">${data.event_type || 'ASSAULT'}</span>
+      <span>${data.location}</span>
+      <span style="color:#555">ZK: ${data.zk_proof.substring(0,18)}...</span>
+      <span class="vstatus ${data.verified ? 'valid' : 'invalid'}">${data.verified ? 'VALID' : 'TAMPERED'}</span>
+    `;
     log.prepend(entry);
   });
 </script>
