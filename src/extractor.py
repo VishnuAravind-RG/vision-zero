@@ -66,9 +66,19 @@ class EphemeralExtractor:
                 if kp_data is not None and len(kp_data) > 0:
                     keypoints = kp_data.cpu().numpy()
 
+            if check_lens_tamper(results, self.frame_buf):
+                kafka_egress.fire_alert("LENS_TAMPER_Aisle_4")
+
             if keypoints is not None and len(keypoints) > 0:
                 is_assault = intent_engine.evaluate(keypoints[0])
                 if is_assault:
                     kafka_egress.fire_alert("Aisle_4_Camera")
 
         cap.release()
+
+
+def check_lens_tamper(results, frame_buf_snapshot):
+    no_humans   = (results is None or results[0].keypoints is None or
+                   len(results[0].keypoints.data) == 0)
+    has_motion  = float(np.std(frame_buf_snapshot)) > 8.0
+    return no_humans and has_motion
