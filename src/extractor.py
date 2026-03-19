@@ -9,9 +9,10 @@ from ultralytics import YOLO
 from config.settings import CAMERA_SOURCE
 
 def secure_ram():
+    if os.name != 'posix':
+        return
     try:
-        libc_path = ctypes.util.find_library('c')
-        libc = ctypes.CDLL(libc_path)
+        libc = ctypes.CDLL("libc.so.6")
         libc.prctl(4, 0, 0, 0, 0)
     except Exception:
         pass
@@ -22,7 +23,7 @@ def load_model():
     if os.path.exists(onnx_path):
         print("[MODEL] Loading optimized ONNX model.")
         return YOLO(onnx_path, task='pose')
-    print("[MODEL] Loading .pt model.")
+    print("[MODEL] Loading standard .pt model.")
     return YOLO(pt_path)
 
 class EphemeralExtractor:
@@ -33,13 +34,17 @@ class EphemeralExtractor:
 
     def process_stream(self, intent_engine, kafka_egress):
         cap = cv2.VideoCapture(CAMERA_SOURCE)
+        if not cap.isOpened():
+            print("[WARN] Camera 0 failed, trying camera 1...")
+            cap = cv2.VideoCapture(1)
+
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         cap.set(cv2.CAP_PROP_FPS, 30)
 
         if not cap.isOpened():
-            print("[ERROR] Cannot open camera. Check CAMERA_SOURCE in .env")
+            print("[ERROR] Cannot open any camera.")
             return
 
         print("[STREAM] Camera armed. Processing frames...")
