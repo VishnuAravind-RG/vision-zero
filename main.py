@@ -1,7 +1,5 @@
-import sys, os
+import sys, os, signal
 sys.path.insert(0, os.path.dirname(__file__))
-
-import signal
 
 from src.extractor import EphemeralExtractor
 from src.intent_engine import IntentEngine
@@ -13,22 +11,20 @@ def main():
     extractor     = EphemeralExtractor()
 
     def handle_shutdown(sig, frame):
-        print("\n\n[SHUTDOWN] Signal received. Closing pipeline cleanly...")
+        print("\n[SHUTDOWN] Pipeline stopped cleanly.")
         sys.exit(0)
 
-    signal.signal(signal.SIGINT, handle_shutdown)
+    signal.signal(signal.SIGINT,  handle_shutdown)
     signal.signal(signal.SIGTERM, handle_shutdown)
 
     print("=" * 55)
     print("  VISION-ZERO Edge Node Active")
     print("  RAM Locked. Skeleton extractor armed.")
-    print("  Monitoring kinetic vectors...")
-    print("  Press Ctrl+C to stop cleanly.")
+    print("  Detecting: PUNCH / KICK / TACKLE")
+    print("  Press Ctrl+C to stop.")
     print("=" * 55)
 
     extractor.process_stream(intent_engine, kafka_egress)
-
-    print("\n[SHUTDOWN] Pipeline stopped. All buffers cleared.")
 
 if __name__ == "__main__":
     main()
