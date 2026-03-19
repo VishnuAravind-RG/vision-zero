@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+models/*.pt
+*.mp4
+*.avi
+.DS_Store
+demo_proof_bank.json
