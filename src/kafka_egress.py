@@ -17,23 +17,24 @@ class ZKKafkaEgress:
     def generate_zk_proof(self, payload_string):
         return hmac.new(self.secret_key, payload_string.encode('utf-8'), hashlib.sha256).hexdigest()
 
-    def fire_alert(self, camera_id, event_type="ASSAULT", confidence=100.0):
-        timestamp  = str(time.time())
-        raw_event  = f"ASSAULT_{camera_id}_{timestamp}"
-        zk_proof   = self.generate_zk_proof(raw_event)
+    def fire_alert(self, camera_id, event_type="SIGN", confidence=100.0, distance=None):
+        timestamp = str(time.time())
+        raw_event = f"SIGN_{camera_id}_{timestamp}"
+        zk_proof  = self.generate_zk_proof(raw_event)
 
         payload = {
-            "event": "Assault",
+            "event":      "TrafficSign",
             "event_type": event_type,
             "confidence": round(confidence, 1),
-            "location": camera_id,
-            "timestamp": timestamp,
-            "zk_proof": f"0x{zk_proof}"
+            "distance_cm": distance,
+            "location":   camera_id,
+            "timestamp":  timestamp,
+            "zk_proof":   f"0x{zk_proof}"
         }
 
         self.producer.produce(KAFKA_TOPIC, value=json.dumps(payload))
         flushed = self.producer.flush(timeout=3)
         if flushed > 0:
-            print(f"[WARN] {flushed} message(s) failed to deliver.")
+            print(f"[WARN] {flushed} message(s) failed.")
         else:
-            print(f"\n[ALERT] {event_type} @ {camera_id} | Confidence: {confidence:.1f}% | ZK: 0x{zk_proof[:16]}...\n")
+            print(f"[ALERT] {event_type} | Conf: {confidence}% | Dist: {distance}cm | ZK: 0x{zk_proof[:16]}...")

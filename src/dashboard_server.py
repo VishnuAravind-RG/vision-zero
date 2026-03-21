@@ -114,6 +114,7 @@ DASHBOARD_HTML = """
         <div class="cam-status ${isTamper ? 'warn' : 'danger'}">${isTamper ? 'TAMPER ATTEMPT' : 'THREAT DETECTED'}</div>
         <div class="event-type ${isTamper ? 'tamper-text' : ''}">${data.event_type || 'ASSAULT'}</div>
         <div class="confidence">Confidence: ${data.confidence || '---'}%</div>
+        <div class="confidence">Distance: ${data.distance_cm ? data.distance_cm + ' cm' : '---'}</div>
         <div class="timestamp">Detected at: ${now()}</div>
         <div class="proof">ZK: ${data.zk_proof}</div>
         <div class="verified ${data.verified ? 'valid' : 'invalid'}">${data.verified ? 'PROOF VALID' : 'PROOF TAMPERED'}</div>

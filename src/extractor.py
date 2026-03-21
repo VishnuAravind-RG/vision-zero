@@ -7,6 +7,9 @@ import ctypes
 from ultralytics import YOLO
 from config.settings import CAMERA_SOURCE
 
+KNOWN_SIGN_WIDTH_CM = 60.0
+FOCAL_LENGTH = 700.0
+
 def secure_ram():
     if os.name != 'posix':
         return
@@ -16,20 +19,15 @@ def secure_ram():
     except Exception:
         pass
 
-def load_model():
-    onnx_path = 'yolov8n-pose.onnx'
-    pt_path   = 'yolov8n-pose.pt'
-    if os.path.exists(onnx_path):
-        print("[MODEL] Loading optimized ONNX model.")
-        return YOLO(onnx_path, task='pose')
-    print("[MODEL] Loading standard .pt model.")
-    return YOLO(pt_path)
+def estimate_distance(bbox_width_px):
+    if bbox_width_px <= 0:
+        return None
+    distance = (KNOWN_SIGN_WIDTH_CM * FOCAL_LENGTH) / bbox_width_px
+    return round(distance, 1)
 
-def check_lens_tamper(results, frame_buf):
-    no_humans  = (results is None or results[0].keypoints is None or
-                  len(results[0].keypoints.data) == 0)
-    has_motion = float(np.std(frame_buf)) > 8.0
-    return no_humans and has_motion
+def load_model():
+    print("[MODEL] Loading YOLOv8 traffic sign detection model...")
+    return YOLO('yolov8n.pt')
 
 class EphemeralExtractor:
     def __init__(self):
@@ -40,7 +38,6 @@ class EphemeralExtractor:
     def process_stream(self, intent_engine, kafka_egress):
         cap = cv2.VideoCapture(CAMERA_SOURCE)
         if not cap.isOpened():
-            print("[WARN] Camera 0 failed, trying camera 1...")
             cap = cv2.VideoCapture(1)
 
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -49,10 +46,10 @@ class EphemeralExtractor:
         cap.set(cv2.CAP_PROP_FPS, 30)
 
         if not cap.isOpened():
-            print("[ERROR] Cannot open any camera.")
+            print("[ERROR] Cannot open camera.")
             return
 
-        print("[STREAM] Camera armed. Processing frames...")
+        print("[STREAM] Camera armed. Scanning for traffic signs...")
 
         while cap.isOpened():
             ret, frame = cap.read()
@@ -65,23 +62,28 @@ class EphemeralExtractor:
             results = self.model(self.frame_buf, verbose=False, imgsz=320)
             self.frame_buf.fill(0)
 
-            if check_lens_tamper(results, self.frame_buf):
-                kafka_egress.fire_alert("Aisle_4_Camera",
-                                        event_type="LENS_TAMPER",
-                                        confidence=100.0)
-                continue
+            if results and results[0].boxes is not None:
+                boxes = results[0].boxes
+                for box in boxes:
+                    cls_id     = int(box.cls[0])
+                    conf       = float(box.conf[0])
+                    label      = self.model.names[cls_id]
+                    bbox_width = float(box.xywh[0][2])
+                    distance   = estimate_distance(bbox_width)
 
-            keypoints = None
-            if results and results[0].keypoints is not None:
-                kp_data = results[0].keypoints.data
-                if kp_data is not None and len(kp_data) > 0:
-                    keypoints = kp_data.cpu().numpy()
+                    detection = {
+                        'label':    label,
+                        'conf':     round(conf * 100, 1),
+                        'distance': distance
+                    }
 
-            if keypoints is not None and len(keypoints) > 0:
-                event_type, confidence = intent_engine.evaluate(keypoints[0])
-                if event_type is not None:
-                    kafka_egress.fire_alert("Aisle_4_Camera",
-                                            event_type=event_type,
-                                            confidence=confidence)
+                    alert = intent_engine.evaluate(detection)
+                    if alert:
+                        kafka_egress.fire_alert(
+                            "Road_Camera_1",
+                            event_type=label.upper(),
+                            confidence=detection['conf'],
+                            distance=distance
+                        )
 
         cap.release()
