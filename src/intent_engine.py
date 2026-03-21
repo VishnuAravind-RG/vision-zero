@@ -13,7 +13,8 @@ FPS                = 30.0
 
 CRITICAL_SIGNS = [
     'stop sign', 'speed limit', 'no entry', 'traffic light',
-    'yield', 'warning', 'pedestrian', 'school zone', 'sign'
+    'yield', 'warning', 'pedestrian', 'school zone', 'sign',
+    'pedestrian crossing'
 ]
 
 class KalmanDistanceFilter:
@@ -32,8 +33,8 @@ class KalmanDistanceFilter:
             self.initialized = True
         self.kf.predict()
         self.kf.update(np.array([[raw_distance]]))
-        smoothed   = float(self.kf.x[0])
-        velocity   = float(self.kf.x[1])
+        smoothed = float(self.kf.x[0])
+        velocity = float(self.kf.x[1])
         return smoothed, velocity
 
 class IntentEngine:
@@ -41,7 +42,6 @@ class IntentEngine:
         self.filters  = {}
         self.cooldown = {}
         self.sample_window = deque(maxlen=60)
-        self.sample_count  = 0
 
     def _get_filter(self, label):
         if label not in self.filters:
@@ -50,12 +50,11 @@ class IntentEngine:
         return self.filters[label]
 
     def evaluate(self, detection):
-        label    = detection['label']
+        label    = detection['label'].lower()
         conf     = detection['conf']
         distance = detection['distance']
 
         self.sample_window.append(label)
-        self.sample_count += 1
 
         if conf < CONF_THRESHOLD or distance is None:
             return None
@@ -72,9 +71,9 @@ class IntentEngine:
         if velocity < -0.5:
             ttc = round(abs(smoothed / (velocity * FPS)), 2)
 
-        is_critical  = any(s in label for s in CRITICAL_SIGNS)
-        dist_breach  = smoothed < DANGER_DISTANCE_CM
-        ttc_breach   = ttc is not None and ttc < DANGER_TTC_SEC
+        is_critical = any(s in label for s in CRITICAL_SIGNS)
+        dist_breach = smoothed < DANGER_DISTANCE_CM
+        ttc_breach  = ttc is not None and ttc < DANGER_TTC_SEC
 
         if is_critical and (dist_breach or ttc_breach):
             self.cooldown[label] = COOLDOWN_FRAMES
