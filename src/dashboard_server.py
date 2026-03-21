@@ -14,136 +14,152 @@ DASHBOARD_HTML = """
 <!DOCTYPE html>
 <html>
 <head>
-<title>VISION-ZERO — Live Threat Monitor</title>
+<title>VISION-ZERO — Traffic Sign ADAS</title>
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  body { background: #0a0a0f; color: #e0e0e0; font-family: 'Courier New', monospace; }
-  .header { padding: 24px 32px; border-bottom: 1px solid #1a1a2e; display: flex; justify-content: space-between; align-items: center; }
-  .logo { font-size: 22px; font-weight: bold; color: #fff; letter-spacing: 2px; }
-  .logo span { color: #e74c3c; }
-  .status { font-size: 12px; color: #27ae60; display: flex; align-items: center; gap: 8px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #27ae60; animation: pulse 1.5s infinite; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#0a0a0f; color:#e0e0e0; font-family:'Courier New',monospace; }
+  .header { padding:20px 28px; border-bottom:1px solid #1a1a2e; display:flex; justify-content:space-between; align-items:center; }
+  .logo { font-size:20px; font-weight:bold; color:#fff; letter-spacing:2px; }
+  .logo span { color:#e74c3c; }
+  .live { font-size:11px; color:#27ae60; display:flex; align-items:center; gap:6px; }
+  .dot { width:7px; height:7px; border-radius:50%; background:#27ae60; animation:pulse 1.5s infinite; }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
-  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding: 24px 32px; }
-  .stat { background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 16px; text-align: center; }
-  .stat-val { font-size: 32px; font-weight: bold; }
-  .stat-label { font-size: 11px; color: #888; margin-top: 4px; letter-spacing: 1px; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; padding: 0 32px 24px; }
-  .camera-card { background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 20px; transition: all 0.3s; min-height: 160px; }
-  .camera-card.alert { border-color: #e74c3c; background: #1a0808; animation: flash 0.4s ease-in-out; }
-  .camera-card.tampered { border-color: #f39c12; background: #1a1200; animation: flash 0.4s ease-in-out; }
-  @keyframes flash { 0%{opacity:0.3} 100%{opacity:1} }
-  .cam-id { font-size: 11px; color: #888; margin-bottom: 8px; letter-spacing: 1px; }
-  .cam-status { font-size: 14px; color: #27ae60; }
-  .cam-status.danger { color: #e74c3c; font-weight: bold; }
-  .cam-status.warn { color: #f39c12; font-weight: bold; }
-  .event-type { font-size: 36px; font-weight: bold; color: #e74c3c; margin: 8px 0; }
-  .event-type.tamper-text { color: #f39c12; }
-  .confidence { font-size: 13px; color: #f39c12; margin-bottom: 6px; }
-  .timestamp { font-size: 11px; color: #555; margin-bottom: 8px; }
-  .proof { font-size: 10px; color: #444; word-break: break-all; margin-bottom: 8px; }
-  .verified { font-size: 11px; padding: 4px 10px; border-radius: 4px; display: inline-block; font-weight: bold; }
-  .verified.valid   { background: #0d2b1a; color: #27ae60; border: 1px solid #27ae60; }
-  .verified.invalid { background: #2b1a00; color: #f39c12; border: 1px solid #f39c12; }
-  .log { margin: 0 32px 32px; background: #111118; border: 1px solid #1a1a2e; border-radius: 12px; padding: 20px; max-height: 200px; overflow-y: auto; }
-  .log-title { font-size: 11px; color: #888; letter-spacing: 1px; margin-bottom: 12px; }
-  .log-entry { font-size: 12px; color: #aaa; padding: 5px 0; border-bottom: 1px solid #1a1a2e; display: flex; gap: 8px; }
-  .log-entry .time { color: #555; min-width: 90px; }
-  .log-entry .etype { min-width: 80px; }
-  .log-entry .etype.punch  { color: #e74c3c; }
-  .log-entry .etype.kick   { color: #e67e22; }
-  .log-entry .etype.tackle { color: #9b59b6; }
-  .log-entry .etype.tamper { color: #f39c12; }
-  .log-entry .vstatus.valid   { color: #27ae60; }
-  .log-entry .vstatus.invalid { color: #f39c12; }
+  .stats { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; padding:20px 28px; }
+  .stat { background:#111118; border:1px solid #1a1a2e; border-radius:10px; padding:14px; text-align:center; }
+  .stat-val { font-size:28px; font-weight:bold; }
+  .stat-lab { font-size:10px; color:#888; margin-top:3px; letter-spacing:1px; }
+  .adas-panel { margin:0 28px 20px; background:#111118; border:1px solid #1a1a2e; border-radius:12px; padding:20px; }
+  .adas-title { font-size:11px; color:#888; letter-spacing:1px; margin-bottom:14px; }
+  .adas-grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; }
+  .adas-card { background:#0a0a0f; border:1px solid #1a1a2e; border-radius:10px; padding:16px; min-height:140px; transition:all 0.3s; }
+  .adas-card.warning { border-color:#f39c12; background:#120f00; animation:warn 0.5s ease; }
+  .adas-card.danger  { border-color:#e74c3c; background:#1a0000; animation:danger-flash 0.3s ease; }
+  @keyframes warn { 0%{opacity:0.3} 100%{opacity:1} }
+  @keyframes danger-flash { 0%,50%{opacity:0.2} 100%{opacity:1} }
+  .adas-cam { font-size:10px; color:#555; margin-bottom:6px; letter-spacing:1px; }
+  .adas-status { font-size:12px; color:#27ae60; margin-bottom:8px; }
+  .adas-status.warn { color:#f39c12; font-weight:bold; }
+  .adas-status.danger { color:#e74c3c; font-weight:bold; }
+  .sign-name { font-size:22px; font-weight:bold; color:#e74c3c; margin-bottom:6px; }
+  .sign-name.warn { color:#f39c12; }
+  .adas-row { display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px; }
+  .adas-row .k { color:#666; }
+  .adas-row .v { color:#ccc; font-weight:500; }
+  .adas-row .v.red { color:#e74c3c; }
+  .adas-row .v.amber { color:#f39c12; }
+  .breach-badge { display:inline-block; background:#3d0000; color:#e74c3c; border:1px solid #e74c3c; border-radius:4px; font-size:10px; padding:3px 8px; margin-top:8px; font-weight:bold; }
+  .valid-badge { display:inline-block; background:#0d2b1a; color:#27ae60; border:1px solid #27ae60; border-radius:4px; font-size:10px; padding:3px 8px; margin-top:8px; }
+  .alarm { display:none; position:fixed; top:0; left:0; right:0; z-index:100; background:#e74c3c; color:#fff; text-align:center; padding:18px; font-size:22px; font-weight:bold; letter-spacing:3px; animation:alarm-flash 0.4s infinite; }
+  .alarm.show { display:block; }
+  @keyframes alarm-flash { 0%,100%{opacity:1} 50%{opacity:0.7} }
+  .log { margin:0 28px 28px; background:#111118; border:1px solid #1a1a2e; border-radius:12px; padding:16px; max-height:180px; overflow-y:auto; }
+  .log-title { font-size:10px; color:#888; letter-spacing:1px; margin-bottom:10px; }
+  .log-row { font-size:11px; color:#888; padding:4px 0; border-bottom:1px solid #111; display:flex; gap:8px; }
+  .log-row .t { color:#444; min-width:80px; }
+  .log-row .s { min-width:120px; }
+  .log-row .s.danger { color:#e74c3c; }
+  .log-row .s.warn { color:#f39c12; }
 </style>
 </head>
 <body>
+<div class="alarm" id="alarm">STOP SIGN AHEAD — BRAKE NOW</div>
+
 <div class="header">
-  <div class="logo">VISION<span>-ZERO</span></div>
-  <div class="status"><div class="dot"></div>LIVE — ZK-KINEMATIC PIPELINE ACTIVE</div>
+  <div class="logo">VISION<span>-ZERO</span> ADAS</div>
+  <div class="live"><div class="dot"></div>LIVE — TRAFFIC SIGN DETECTION + TTC ACTIVE</div>
 </div>
 
 <div class="stats">
-  <div class="stat"><div class="stat-val" id="total" style="color:#e74c3c">0</div><div class="stat-label">TOTAL THREATS</div></div>
-  <div class="stat"><div class="stat-val" id="verified-count" style="color:#27ae60">0</div><div class="stat-label">VERIFIED VALID</div></div>
-  <div class="stat"><div class="stat-val" id="tampered-count" style="color:#f39c12">0</div><div class="stat-label">TAMPERED PROOFS</div></div>
-  <div class="stat"><div class="stat-val" id="cam-count" style="color:#3498db">3</div><div class="stat-label">CAMERAS ONLINE</div></div>
+  <div class="stat"><div class="stat-val" id="s-total" style="color:#e74c3c">0</div><div class="stat-lab">SIGNS DETECTED</div></div>
+  <div class="stat"><div class="stat-val" id="s-breach" style="color:#f39c12">0</div><div class="stat-lab">DRIVER BREACHES</div></div>
+  <div class="stat"><div class="stat-val" id="s-verified" style="color:#27ae60">0</div><div class="stat-lab">PROOFS VERIFIED</div></div>
+  <div class="stat"><div class="stat-val" id="s-sample" style="color:#3498db">—</div><div class="stat-lab">STOCHASTIC SAMPLE</div></div>
+  <div class="stat"><div class="stat-val" id="s-ttc" style="color:#9b59b6">—</div><div class="stat-lab">LAST TTC (sec)</div></div>
 </div>
 
-<div class="grid">
-  <div class="camera-card" id="card-Aisle_1_Camera">
-    <div class="cam-id">CAMERA NODE — AISLE 1</div>
-    <div class="cam-status">MONITORING</div>
-  </div>
-  <div class="camera-card" id="card-Aisle_4_Camera">
-    <div class="cam-id">CAMERA NODE — AISLE 4</div>
-    <div class="cam-status">MONITORING</div>
-  </div>
-  <div class="camera-card" id="card-Aisle_7_Camera">
-    <div class="cam-id">CAMERA NODE — AISLE 7</div>
-    <div class="cam-status">MONITORING</div>
+<div class="adas-panel">
+  <div class="adas-title">CAMERA NODES — LIVE DETECTION</div>
+  <div class="adas-grid">
+    <div class="adas-card" id="card-Road_Camera_1">
+      <div class="adas-cam">ROAD CAMERA 1</div>
+      <div class="adas-status">SCANNING</div>
+    </div>
+    <div class="adas-card" id="card-Road_Camera_2">
+      <div class="adas-cam">ROAD CAMERA 2</div>
+      <div class="adas-status">SCANNING</div>
+    </div>
+    <div class="adas-card" id="card-Road_Camera_3">
+      <div class="adas-cam">ROAD CAMERA 3</div>
+      <div class="adas-status">SCANNING</div>
+    </div>
   </div>
 </div>
 
 <div class="log">
-  <div class="log-title">EVENT LOG — CRYPTOGRAPHIC AUDIT TRAIL</div>
-  <div id="log-entries"></div>
+  <div class="log-title">CRYPTOGRAPHIC AUDIT TRAIL — DRIVER ACCOUNTABILITY LOG</div>
+  <div id="log-rows"></div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
 <script>
   const socket = io();
-  let total = 0, verified = 0, tampered = 0;
+  let total=0, breaches=0, verified=0;
+  let alarmTimer;
 
-  function now() {
-    return new Date().toLocaleTimeString('en-IN', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+  function ts() {
+    return new Date().toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
   }
 
-  socket.on('alert', function(data) {
+  socket.on('alert', function(d) {
     total++;
-    document.getElementById('total').textContent = total;
+    document.getElementById('s-total').textContent = total;
+    if (d.ttc_seconds) document.getElementById('s-ttc').textContent = d.ttc_seconds.toFixed(1);
+    if (d.sample_count) document.getElementById('s-sample').textContent = d.sample_count;
+    if (d.verified) { verified++; document.getElementById('s-verified').textContent = verified; }
+    if (d.breached) { breaches++; document.getElementById('s-breach').textContent = breaches; }
 
-    const isTamper = !data.verified;
-    const card = document.getElementById('card-' + data.location);
-
+    const card = document.getElementById('card-' + d.location);
     if (card) {
-      card.className = 'camera-card ' + (isTamper ? 'tampered' : 'alert');
+      card.className = 'adas-card ' + (d.breached ? 'danger' : 'warning');
+      const ttcStr = d.ttc_seconds ? d.ttc_seconds.toFixed(1) + 's' : 'N/A';
+      const distStr = d.distance_cm ? Math.round(d.distance_cm) + 'cm' : 'N/A';
       card.innerHTML = `
-        <div class="cam-id">CAMERA NODE — ${data.location.replace(/_/g,' ').toUpperCase()}</div>
-        <div class="cam-status ${isTamper ? 'warn' : 'danger'}">${isTamper ? 'TAMPER ATTEMPT' : 'THREAT DETECTED'}</div>
-        <div class="event-type ${isTamper ? 'tamper-text' : ''}">${data.event_type || 'ASSAULT'}</div>
-        <div class="confidence">Confidence: ${data.confidence || '---'}%</div>
-        <div class="confidence">Distance: ${data.distance_cm ? data.distance_cm + ' cm' : '---'}</div>
-        <div class="timestamp">Detected at: ${now()}</div>
-        <div class="proof">ZK: ${data.zk_proof}</div>
-        <div class="verified ${data.verified ? 'valid' : 'invalid'}">${data.verified ? 'PROOF VALID' : 'PROOF TAMPERED'}</div>
+        <div class="adas-cam">${d.location.replace(/_/g,' ').toUpperCase()}</div>
+        <div class="adas-status ${d.breached?'danger':'warn'}">${d.breached?'BREACH DETECTED':'SIGN ALERT'}</div>
+        <div class="sign-name ${d.breached?'':'warn'}">${d.event_type}</div>
+        <div class="adas-row"><span class="k">Distance</span><span class="v ${d.distance_cm<200?'red':'amber'}">${distStr}</span></div>
+        <div class="adas-row"><span class="k">TTC</span><span class="v ${d.ttc_seconds&&d.ttc_seconds<2?'red':'amber'}">${ttcStr}</span></div>
+        <div class="adas-row"><span class="k">Confidence</span><span class="v">${d.confidence}%</span></div>
+        <div class="adas-row"><span class="k">ZK Proof</span><span class="v">${d.zk_proof.substring(0,14)}...</span></div>
+        ${d.breached ? '<div class="breach-badge">DRIVER IGNORED ALARM</div>' : '<div class="valid-badge">PROOF VALID</div>'}
       `;
 
-      if (data.verified) { verified++; document.getElementById('verified-count').textContent = verified; }
-      else               { tampered++; document.getElementById('tampered-count').textContent = tampered; }
+      if (d.breached) {
+        const alarm = document.getElementById('alarm');
+        alarm.textContent = d.event_type + ' AHEAD — BRAKE NOW';
+        alarm.classList.add('show');
+        clearTimeout(alarmTimer);
+        alarmTimer = setTimeout(() => alarm.classList.remove('show'), 4000);
+      }
 
       setTimeout(() => {
-        card.className = 'camera-card';
-        card.innerHTML = '<div class="cam-id">CAMERA NODE — ' + data.location.replace(/_/g,' ').toUpperCase() + '</div><div class="cam-status">MONITORING</div>';
-      }, 5000);
+        card.className = 'adas-card';
+        card.innerHTML = `<div class="adas-cam">${d.location.replace(/_/g,' ').toUpperCase()}</div><div class="adas-status">SCANNING</div>`;
+      }, 6000);
     }
 
-    const eclass = (data.event_type || '').toLowerCase().includes('tamper') ? 'tamper' :
-                   (data.event_type || '').toLowerCase().includes('punch')  ? 'punch'  :
-                   (data.event_type || '').toLowerCase().includes('kick')   ? 'kick'   : 'tackle';
-
-    const log = document.getElementById('log-entries');
-    const entry = document.createElement('div');
-    entry.className = 'log-entry';
-    entry.innerHTML = `
-      <span class="time">${now()}</span>
-      <span class="etype ${eclass}">${data.event_type || 'ASSAULT'}</span>
-      <span>${data.location}</span>
-      <span style="color:#555">ZK: ${data.zk_proof.substring(0,18)}...</span>
-      <span class="vstatus ${data.verified ? 'valid' : 'invalid'}">${data.verified ? 'VALID' : 'TAMPERED'}</span>
+    const log = document.getElementById('log-rows');
+    const row = document.createElement('div');
+    row.className = 'log-row';
+    row.innerHTML = `
+      <span class="t">${ts()}</span>
+      <span class="s ${d.breached?'danger':'warn'}">${d.event_type}</span>
+      <span>${d.distance_cm?Math.round(d.distance_cm)+'cm':'—'}</span>
+      <span>TTC:${d.ttc_seconds?d.ttc_seconds.toFixed(1):'—'}s</span>
+      <span style="color:#555">ZK:${d.zk_proof.substring(0,14)}...</span>
+      <span style="color:${d.breached?'#e74c3c':'#27ae60'}">${d.breached?'BREACHED':'ALERTED'}</span>
     `;
-    log.prepend(entry);
+    log.prepend(row);
   });
 </script>
 </body>
@@ -151,14 +167,14 @@ DASHBOARD_HTML = """
 """
 
 def verify_proof(camera_id, timestamp, received_proof):
-    raw = f"ASSAULT_{camera_id}_{timestamp}"
+    raw = f"SIGN_{camera_id}_{timestamp}"
     expected = hmac.new(ZK_SECRET_KEY, raw.encode(), hashlib.sha256).hexdigest()
     return hmac.compare_digest(f"0x{expected}", received_proof)
 
 def kafka_listener():
     consumer = Consumer({
         'bootstrap.servers': KAFKA_BOOTSTRAP_SERVERS,
-        'group.id': 'vision_zero_web_dashboard',
+        'group.id': 'vision_zero_adas_dashboard',
         'auto.offset.reset': 'latest',
     })
     consumer.subscribe([KAFKA_TOPIC])
@@ -185,5 +201,4 @@ if __name__ == '__main__':
     t = threading.Thread(target=kafka_listener, daemon=True)
     t.start()
     print("\n[DASHBOARD] Running at http://localhost:5000")
-    print("[DASHBOARD] Open this in your browser during the demo.\n")
     socketio.run(app, host='0.0.0.0', port=5000, debug=False)

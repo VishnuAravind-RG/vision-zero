@@ -5,3 +5,4 @@ confluent-kafka==2.4.0
 python-dotenv==1.0.1
 flask==3.0.3
 flask-socketio==5.3.6
+filterpy==1.4.5

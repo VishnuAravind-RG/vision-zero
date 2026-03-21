@@ -8,7 +8,12 @@ from ultralytics import YOLO
 from config.settings import CAMERA_SOURCE
 
 KNOWN_SIGN_WIDTH_CM = 60.0
-FOCAL_LENGTH = 700.0
+FOCAL_LENGTH_PX     = 700.0
+
+CRITICAL_SIGNS = [
+    'stop sign', 'speed limit', 'no entry', 'traffic light',
+    'yield', 'warning', 'pedestrian', 'school zone', 'sign'
+]
 
 def secure_ram():
     if os.name != 'posix':
@@ -19,14 +24,13 @@ def secure_ram():
     except Exception:
         pass
 
-def estimate_distance(bbox_width_px):
+def estimate_distance_cm(bbox_width_px):
     if bbox_width_px <= 0:
         return None
-    distance = (KNOWN_SIGN_WIDTH_CM * FOCAL_LENGTH) / bbox_width_px
-    return round(distance, 1)
+    return round((KNOWN_SIGN_WIDTH_CM * FOCAL_LENGTH_PX) / bbox_width_px, 1)
 
 def load_model():
-    print("[MODEL] Loading YOLOv8 traffic sign detection model...")
+    print("[MODEL] Loading YOLOv8n for traffic sign detection...")
     return YOLO('yolov8n.pt')
 
 class EphemeralExtractor:
@@ -63,27 +67,33 @@ class EphemeralExtractor:
             self.frame_buf.fill(0)
 
             if results and results[0].boxes is not None:
-                boxes = results[0].boxes
-                for box in boxes:
+                for box in results[0].boxes:
                     cls_id     = int(box.cls[0])
                     conf       = float(box.conf[0])
-                    label      = self.model.names[cls_id]
-                    bbox_width = float(box.xywh[0][2])
-                    distance   = estimate_distance(bbox_width)
+                    label      = self.model.names[cls_id].lower()
+                    bbox_w     = float(box.xywh[0][2])
+                    distance   = estimate_distance_cm(bbox_w)
+
+                    is_sign = any(s in label for s in CRITICAL_SIGNS)
+                    if not is_sign or conf < 0.35:
+                        continue
 
                     detection = {
                         'label':    label,
                         'conf':     round(conf * 100, 1),
-                        'distance': distance
+                        'distance': distance,
+                        'bbox_w':   bbox_w
                     }
 
-                    alert = intent_engine.evaluate(detection)
-                    if alert:
+                    result = intent_engine.evaluate(detection)
+                    if result:
                         kafka_egress.fire_alert(
-                            "Road_Camera_1",
-                            event_type=label.upper(),
-                            confidence=detection['conf'],
-                            distance=distance
+                            camera_id  = "Road_Camera_1",
+                            event_type = result['event_type'],
+                            confidence = result['confidence'],
+                            distance   = result['distance'],
+                            ttc        = result.get('ttc'),
+                            breached   = result.get('breached', False)
                         )
 
         cap.release()
