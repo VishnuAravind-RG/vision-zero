@@ -17,7 +17,12 @@ import numpy as np
 
 from config.settings import (
     CAMERA_SOURCE,
+    CRITICAL_DISTANCE_CM,
+    DANGER_DISTANCE_CM,
     DETECTION_CONFIDENCE,
+    EGO_PATH_ENABLED,
+    EGO_PATH_FAR_FRAC,
+    EGO_PATH_NEAR_FRAC,
     FOCAL_LENGTH_PX,
     FPS,
     FRAME_HEIGHT,
@@ -32,11 +37,19 @@ from config.settings import (
     WRONG_WAY_ENABLED,
     WRONG_WAY_FLOW_THRESHOLD,
 )
-from src.geometry import canonical_label, estimate_distance_cm
+from src.geometry import (
+    canonical_label,
+    ego_path_half_width,
+    estimate_distance_cm,
+    in_ego_path,
+)
 from src.logging_config import get_logger
 from src.sort_tracker import SORTTracker
 
 log = get_logger(__name__)
+
+# Height of the HUD strip drawn along the top of every annotated frame.
+_STATUS_STRIP_H = 26
 
 
 def secure_ram() -> None:
@@ -116,6 +129,7 @@ class EphemeralExtractor:
         self.measured_fps = 0.0
         self._running = False
         self._wrong_way_cooldown = 0
+        self._seen_ids: set[int] = set()
 
     @staticmethod
     def _load_model(model_path: str):
@@ -195,21 +209,201 @@ class EphemeralExtractor:
             severity="CRITICAL",
         )
 
-    def _annotate(self, frame: np.ndarray, tracked: list[dict[str, Any]]) -> np.ndarray:
+    # Severity colours in BGR.
+    _COLOUR_OK = (120, 220, 120)
+    _COLOUR_WARN = (60, 180, 250)
+    _COLOUR_CRIT = (60, 60, 240)
+    _COLOUR_COAST = (180, 180, 180)
+
+    _COLOUR_OFFPATH = (110, 110, 110)
+
+    def _track_colour(self, trk: dict[str, Any]) -> tuple[int, int, int]:
+        # Objects outside the ego corridor are monitored but not warned about,
+        # so they are drawn muted.
+        if not trk.get("in_path", True):
+            return self._COLOUR_OFFPATH
+        if trk["coasting"]:
+            return self._COLOUR_COAST
+        dist = trk["distance"]
+        if dist is None:
+            return self._COLOUR_OK
+        if dist < CRITICAL_DISTANCE_CM:
+            return self._COLOUR_CRIT
+        if dist < DANGER_DISTANCE_CM:
+            return self._COLOUR_WARN
+        return self._COLOUR_OK
+
+    def _draw_ego_corridor(self, overlay: np.ndarray) -> None:
+        h, w = overlay.shape[:2]
+        top_half = ego_path_half_width(0, w, h, EGO_PATH_NEAR_FRAC, EGO_PATH_FAR_FRAC)
+        bot_half = ego_path_half_width(h, w, h, EGO_PATH_NEAR_FRAC, EGO_PATH_FAR_FRAC)
+        cx = w / 2.0
+
+        corridor = np.array([
+            [int(cx - top_half), 0], [int(cx + top_half), 0],
+            [int(cx + bot_half), h], [int(cx - bot_half), h],
+        ], dtype=np.int32)
+
+        shade = overlay.copy()
+        cv2.fillPoly(shade, [corridor], (70, 130, 70))
+        cv2.addWeighted(shade, 0.20, overlay, 0.80, 0, overlay)
+        # Draw only the two side rails; closing the polygon would paint a line
+        # across the top and bottom edges of the frame.
+        for a, b in ((0, 3), (1, 2)):
+            cv2.line(overlay, tuple(corridor[a]), tuple(corridor[b]),
+                     (120, 200, 120), 1, cv2.LINE_AA)
+        cv2.putText(overlay, "EGO PATH", (int(cx) - 30, h - 8),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.36, (120, 200, 120), 1, cv2.LINE_AA)
+
+    def annotate(self, frame: np.ndarray, tracked: list[dict[str, Any]],
+                 alerts: list[Any] | None = None) -> np.ndarray:
+        """Draw the ADAS overlay: ego corridor, track boxes, distance and HUD."""
+        overlay = frame.copy()
+
+        if EGO_PATH_ENABLED:
+            self._draw_ego_corridor(overlay)
+
         for trk in tracked:
             x1, y1, x2, y2 = (int(v) for v in trk["bbox"])
-            colour = (0, 165, 255) if trk["coasting"] else (0, 255, 0)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), colour, 2)
-            dist = trk["distance"]
+            colour = self._track_colour(trk)
+            in_path = trk.get("in_path", True)
+            thickness = 1 if (trk["coasting"] or not in_path) else 2
+            cv2.rectangle(overlay, (x1, y1), (x2, y2), colour, thickness)
+
+            if in_path:
+                # Corner ticks mark the targets that can actually raise a warning.
+                tick = max(6, min(18, (x2 - x1) // 5))
+                for cx, cy, dx, dy in ((x1, y1, 1, 1), (x2, y1, -1, 1),
+                                       (x1, y2, 1, -1), (x2, y2, -1, -1)):
+                    cv2.line(overlay, (cx, cy), (cx + dx * tick, cy), colour, 2)
+                    cv2.line(overlay, (cx, cy), (cx, cy + dy * tick), colour, 2)
+
             caption = f"#{trk['id']} {trk['label']}"
-            if dist is not None:
-                caption += f" {dist:.0f}cm"
-            cv2.putText(frame, caption, (x1, max(15, y1 - 6)),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, colour, 1, cv2.LINE_AA)
-        return frame
+            if trk["distance"] is not None:
+                caption += f"  {trk['distance'] / 100:.1f}m"
+            if in_path and trk["speed_kmh"]:
+                caption += f"  {trk['speed_kmh']:.0f}km/h"
+            if trk["coasting"]:
+                caption += "  (predicted)"
+
+            scale = 0.45 if in_path else 0.35
+            (tw, th), _ = cv2.getTextSize(caption, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+            frame_h, frame_w = overlay.shape[:2]
+            # Keep the label inside the frame and clear of the status strip.
+            ty = max(_STATUS_STRIP_H + th + 2, y1 - 4)
+            ty = min(ty, frame_h - 2)
+            tx = min(max(0, x1), max(0, frame_w - tw - 8))
+            if in_path:
+                cv2.rectangle(overlay, (tx, ty - th - 4), (tx + tw + 6, ty + 3), colour, -1)
+                text_colour = (20, 20, 20)
+            else:
+                text_colour = colour
+            cv2.putText(overlay, caption, (tx + 3, ty),
+                        cv2.FONT_HERSHEY_SIMPLEX, scale, text_colour, 1, cv2.LINE_AA)
+
+        h, w = overlay.shape[:2]
+        in_path_count = sum(1 for t in tracked if t.get("in_path", True))
+
+        # Status strip along the top.
+        cv2.rectangle(overlay, (0, 0), (w, _STATUS_STRIP_H), (18, 18, 24), -1)
+        cv2.putText(overlay, "VISION-ZERO ADAS", (8, 18),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (230, 230, 230), 1, cv2.LINE_AA)
+        hud = (f"tracked {len(tracked)}   in-path {in_path_count}   "
+               f"{self.measured_fps:.1f} FPS   frame {self.frames_processed}")
+        (tw, _), _ = cv2.getTextSize(hud, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1)
+        cv2.putText(overlay, hud, (w - tw - 8, 18),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, (170, 170, 170), 1, cv2.LINE_AA)
+
+        # Alert banner along the bottom when something fired this frame.
+        if alerts:
+            worst = max(alerts, key=lambda a: a.severity == "CRITICAL")
+            colour = self._COLOUR_CRIT if worst.severity == "CRITICAL" else self._COLOUR_WARN
+            banner = f"{worst.severity}: {worst.event_type} #{worst.track_id}"
+            if worst.ttc is not None:
+                banner += f"   TTC {worst.ttc:.1f}s"
+            banner += f"   {worst.distance / 100:.1f}m"
+            cv2.rectangle(overlay, (0, h - 30), (w, h), colour, -1)
+            cv2.putText(overlay, banner, (10, h - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
+
+        return overlay
 
     def stop(self) -> None:
         self._running = False
+
+    def process_frame(self, frame: np.ndarray, intent_engine,
+                      kafka_egress=None) -> tuple[list[dict[str, Any]], list[Any]]:
+        """Run one frame through the full pipeline.
+
+        Returns `(tracked_objects, alerts)`. Shared by the live camera loop and
+        the offline video runner so both exercise identical logic.
+        """
+        np.copyto(self.frame_buf, frame)
+
+        if kafka_egress is not None:
+            gray = cv2.cvtColor(self.frame_buf, cv2.COLOR_BGR2GRAY)
+            self._handle_wrong_way(gray, kafka_egress)
+
+        detections = self.detect(self.frame_buf)
+
+        # The raw frame has been reduced to coordinates; destroy it.
+        wipe_frame(self.frame_buf)
+
+        tracked = self.tracker.update(detections)
+
+        alerts = []
+        for trk in tracked:
+            self._seen_ids.add(trk["id"])
+
+            trk["in_path"] = (
+                in_ego_path(
+                    trk["bbox"], FRAME_WIDTH, FRAME_HEIGHT,
+                    EGO_PATH_NEAR_FRAC, EGO_PATH_FAR_FRAC,
+                )
+                if EGO_PATH_ENABLED else True
+            )
+
+            alert = intent_engine.evaluate({
+                "label": trk["label"],
+                # Confidence was hardcoded to 80.0 here previously,
+                # discarding the detector's actual score.
+                "conf": self._confidence_for(trk, detections),
+                "distance": trk["distance"],
+                "track_id": trk["id"],
+                "speed_kmh": trk["speed_kmh"],
+                "in_path": trk["in_path"],
+            })
+            # Display the Kalman-smoothed closing speed rather than the
+            # tracker's raw frame-to-frame estimate.
+            smoothed_speed = intent_engine.speed_for(trk["id"])
+            if smoothed_speed:
+                trk["speed_kmh"] = smoothed_speed
+
+            if alert is not None:
+                alerts.append(alert)
+
+        # Release per-track state for tracks that have left the scene.
+        live_ids = {t["id"] for t in tracked}
+        for gone in self._seen_ids - live_ids:
+            intent_engine.forget(gone)
+        self._seen_ids = live_ids
+
+        self.frames_processed += 1
+        return tracked, alerts
+
+    @staticmethod
+    def publish(kafka_egress, alert, camera_id: str = "Road_Camera_1") -> None:
+        kafka_egress.fire_alert(
+            camera_id=camera_id,
+            event_type=alert.event_type,
+            confidence=alert.confidence,
+            distance=alert.distance,
+            ttc=alert.ttc,
+            breached=alert.breached,
+            severity=alert.severity,
+            speed_kmh=alert.speed_kmh,
+            track_id=alert.track_id,
+        )
 
     def process_stream(self, intent_engine, kafka_egress) -> None:
         """Main loop: capture -> detect -> track -> evaluate -> publish."""
@@ -220,7 +414,6 @@ class EphemeralExtractor:
         log.info("Camera armed. SORT tracker active.")
         self._running = True
         started = time.perf_counter()
-        seen_ids: set[int] = set()
 
         try:
             while self._running and cap.isOpened():
@@ -230,57 +423,17 @@ class EphemeralExtractor:
                     break
 
                 frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT))
-                np.copyto(self.frame_buf, frame)
+                tracked, alerts = self.process_frame(frame, intent_engine, kafka_egress)
 
-                gray = cv2.cvtColor(self.frame_buf, cv2.COLOR_BGR2GRAY)
-                self._handle_wrong_way(gray, kafka_egress)
+                for alert in alerts:
+                    self.publish(kafka_egress, alert)
 
-                detections = self.detect(self.frame_buf)
-
-                # The raw frame has been reduced to coordinates; destroy it.
-                wipe_frame(self.frame_buf)
-
-                tracked = self.tracker.update(detections)
-
-                for trk in tracked:
-                    seen_ids.add(trk["id"])
-                    alert = intent_engine.evaluate({
-                        "label": trk["label"],
-                        # Confidence was hardcoded to 80.0 here previously,
-                        # discarding the detector's actual score.
-                        "conf": self._confidence_for(trk, detections),
-                        "distance": trk["distance"],
-                        "track_id": trk["id"],
-                        "speed_kmh": trk["speed_kmh"],
-                    })
-                    if alert is None:
-                        continue
-
-                    kafka_egress.fire_alert(
-                        camera_id="Road_Camera_1",
-                        event_type=alert.event_type,
-                        confidence=alert.confidence,
-                        distance=alert.distance,
-                        ttc=alert.ttc,
-                        breached=alert.breached,
-                        severity=alert.severity,
-                        speed_kmh=alert.speed_kmh,
-                        track_id=alert.track_id,
-                    )
-
-                # Release per-track state for tracks that have left the scene.
-                live_ids = {t["id"] for t in tracked}
-                for gone in seen_ids - live_ids:
-                    intent_engine.forget(gone)
-                seen_ids = live_ids
-
-                self.frames_processed += 1
                 elapsed = time.perf_counter() - started
                 if elapsed > 0:
                     self.measured_fps = self.frames_processed / elapsed
 
                 if SHOW_WINDOW:
-                    cv2.imshow("VISION-ZERO", self._annotate(frame, tracked))
+                    cv2.imshow("VISION-ZERO", self.annotate(frame, tracked))
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         break
 

@@ -13,10 +13,11 @@ import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
+import argparse
 import json
 import threading
 
-from flask import Flask, jsonify, render_template_string
+from flask import Flask, Response, jsonify, render_template_string
 from flask_socketio import SocketIO
 
 from config.settings import (
@@ -36,6 +37,10 @@ socketio = SocketIO(app, cors_allowed_origins="*")
 
 STATS = {"received": 0, "verified": 0, "rejected": 0}
 
+# Set when the dashboard is started with --video; None means simulator mode.
+VIDEO_WORKER = None
+VIDEO_NAME = ""
+
 
 DASHBOARD_HTML = """
 <!DOCTYPE html>
@@ -54,6 +59,9 @@ body { background:#0a0a0f; color:#e0e0e0; font-family:'Courier New',monospace; d
 .main { display:flex; flex:1; overflow:hidden; }
 .left { flex:1; display:flex; flex-direction:column; border-right:1px solid #1a1a2e; overflow:hidden; }
 canvas#road { display:block; width:100%; flex-shrink:0; }
+.feed-wrap { position:relative; background:#000; flex-shrink:0; line-height:0; }
+.feed-wrap img { display:block; width:100%; height:auto; }
+.src-tag { font-size:9px; letter-spacing:1px; color:#27ae60; border:1px solid #27ae60; border-radius:4px; padding:2px 6px; }
 .speed-banner { background:#0d0d14; border-top:1px solid #1a1a2e; padding:6px 16px; display:flex; align-items:center; gap:16px; flex-shrink:0; }
 .speed-val { font-size:22px; font-weight:bold; color:#3498db; }
 .speed-label { font-size:10px; color:#555; letter-spacing:1px; }
@@ -113,7 +121,13 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
 </div>
 <div class="main">
   <div class="left">
+    {% if video_mode %}
+    <div class="feed-wrap">
+      <img id="feed" src="/video_feed" alt="Live annotated video feed">
+    </div>
+    {% else %}
     <canvas id="road" width="700" height="260"></canvas>
+    {% endif %}
     <div class="speed-banner">
       <div><div class="speed-val" id="spd-val">0</div><div class="speed-label">KM/H EST.</div></div>
       <div style="flex:1;display:flex;gap:6px;flex-wrap:wrap;padding:0 8px;" id="track-pills"></div>
@@ -132,6 +146,12 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
       <div class="hc"><div class="hv" id="ha" style="color:#e74c3c">0</div><div class="hl">KAFKA ALERTS</div></div>
     </div>
     <div class="ctrls">
+      {% if video_mode %}
+      <span class="src-tag">SOURCE</span>
+      <span id="src-name" style="flex:1;color:#888;font-size:10px">{{ video_name }}</span>
+      <span id="worker-stats" style="font-size:10px;color:#666">—</span>
+      <button class="btn" id="bexp" onclick="exportSession()">Export audit</button>
+      {% else %}
       <label>Speed</label>
       <input type="range" id="sp" min="1" max="5" value="2" step="1">
       <span id="sp-o">2x</span>
@@ -139,6 +159,7 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
       <button class="btn red" id="bb">Simulate breach</button>
       <button class="btn" id="bn">Next sign</button>
       <button class="btn" id="bexp" onclick="exportSession()">Export audit</button>
+      {% endif %}
     </div>
   </div>
   <div class="right">
@@ -167,7 +188,11 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.2/socket.io.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
 <script>
-const cv=document.getElementById('road'),cx=cv.getContext('2d'),W=cv.width,H=cv.height;
+// In video mode the left panel is a real MJPEG feed from the pipeline, so the
+// canvas simulator below is never created or started.
+const VIDEO_MODE = {{ video_mode|tojson }};
+const cv=document.getElementById('road');
+const cx=cv?cv.getContext('2d'):null, W=cv?cv.width:0, H=cv?cv.height:0;
 const SIGNS=[
   {name:'STOP SIGN',shape:'oct',col:'#cc2222'},
   {name:'SPEED LIMIT 40',shape:'cir',col:'#cc2222'},
@@ -422,10 +447,12 @@ function frame(){
   requestAnimationFrame(frame);
 }
 
-document.getElementById('sp').oninput=function(){document.getElementById('sp-o').textContent=this.value+'x';};
-document.getElementById('bp').onclick=function(){paused=!paused;this.textContent=paused?'Resume':'Pause';};
-document.getElementById('bn').onclick=()=>{sign=null;lastA=9999;nxt=0;};
-document.getElementById('bb').onclick=()=>{forceB=true;addLog('[DEMO] Forcing breach!','b');};
+if(!VIDEO_MODE){
+  document.getElementById('sp').oninput=function(){document.getElementById('sp-o').textContent=this.value+'x';};
+  document.getElementById('bp').onclick=function(){paused=!paused;this.textContent=paused?'Resume':'Pause';};
+  document.getElementById('bn').onclick=()=>{sign=null;lastA=9999;nxt=0;};
+  document.getElementById('bb').onclick=()=>{forceB=true;addLog('[DEMO] Forcing breach!','b');};
+}
 
 const socket=io();
 socket.on('alert',function(d){
@@ -444,9 +471,42 @@ socket.on('alert',function(d){
   // Only act on alerts whose proof checks out; an unverified alert may be forged.
   if(d.breached && d.verified) alarm('BRAKE NOW — '+d.event_type,true);
   if(d.confidence) pushConfidence(Math.round(d.confidence), d.confidence);
+
+  // In video mode the HUD is driven entirely by real pipeline output.
+  if(VIDEO_MODE){
+    if(d.distance_cm!=null) document.getElementById('hd').textContent=Math.round(d.distance_cm);
+    document.getElementById('hs').textContent=d.event_type;
+    if(d.confidence!=null) document.getElementById('hc2').textContent=Math.round(d.confidence);
+    if(d.speed_kmh!=null){
+      document.getElementById('hspd').textContent=Math.round(d.speed_kmh);
+      document.getElementById('spd-val').textContent=Math.round(d.speed_kmh);
+    }
+    if(d.ttc_seconds!=null){
+      const ttc=d.ttc_seconds;
+      const pct=Math.max(0,Math.min(100,~~((1-ttc/5)*100)));
+      const col=ttc<1.5?'#e74c3c':ttc<2.5?'#f39c12':'#27ae60';
+      document.getElementById('ttc-b').style.width=pct+'%';
+      document.getElementById('ttc-b').style.background=col;
+      document.getElementById('ttc-v').textContent=ttc.toFixed(1)+'s';
+    }
+  }
 });
 
-nxt=30; frame();
+if(VIDEO_MODE){
+  addLog('[VIDEO] Real footage source attached.');
+  // Poll worker telemetry so the operator can see throughput and track count.
+  setInterval(async ()=>{
+    try{
+      const r=await fetch('/stats'); const s=await r.json();
+      if(!s.worker) return;
+      document.getElementById('worker-stats').textContent =
+        s.worker.frames+' frames · '+s.worker.fps+' FPS · '+
+        s.worker.tracks_active+' tracks'+(s.worker.loops?' · loop '+s.worker.loops:'');
+    }catch(e){}
+  }, 1000);
+} else {
+  nxt=30; frame();
+}
 </script>
 </body>
 </html>
@@ -516,7 +576,22 @@ def kafka_listener() -> None:
 
 @app.route('/')
 def index():
-    return render_template_string(DASHBOARD_HTML)
+    return render_template_string(
+        DASHBOARD_HTML,
+        video_mode=VIDEO_WORKER is not None,
+        video_name=VIDEO_NAME,
+    )
+
+
+@app.route('/video_feed')
+def video_feed():
+    """MJPEG stream of annotated frames from the live pipeline."""
+    if VIDEO_WORKER is None:
+        return "No video source attached", 404
+    return Response(
+        VIDEO_WORKER.mjpeg_stream(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 @app.route('/healthz')
@@ -525,10 +600,68 @@ def healthz():
     return jsonify({"status": "ok", **STATS})
 
 
+@app.route('/stats')
+def stats():
+    payload = {"verification": STATS}
+    if VIDEO_WORKER is not None:
+        payload["worker"] = VIDEO_WORKER.stats
+    return jsonify(payload)
+
+
+def emit_local_alert(payload: dict) -> None:
+    """Alerts produced in-process by the video worker.
+
+    They are signed and verified exactly like alerts arriving over Kafka, so
+    the dashboard's verification counters stay meaningful.
+    """
+    STATS["received"] += 1
+    if payload.get("verified"):
+        STATS["verified"] += 1
+    else:
+        STATS["rejected"] += 1
+    socketio.emit("alert", payload)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="VISION-ZERO live dashboard")
+    parser.add_argument(
+        "--video", default=os.getenv("VIDEO_SOURCE"),
+        help="Video file, RTSP URL, or camera index to run the pipeline on. "
+             "Without this the dashboard shows the built-in simulator.",
+    )
+    parser.add_argument("--model", default=None, help="Override MODEL_PATH")
+    parser.add_argument("--no-loop", action="store_true", help="Stop at end of video")
+    parser.add_argument("--no-kafka", action="store_true", help="Skip the Kafka consumer")
+    parser.add_argument("--port", type=int, default=DASHBOARD_PORT)
+    parser.add_argument("--log-level", default=None)
+    return parser.parse_args()
+
+
 if __name__ == '__main__':
-    configure_logging()
-    t = threading.Thread(target=kafka_listener, daemon=True)
-    t.start()
-    log.info("Dashboard running at http://localhost:%d", DASHBOARD_PORT)
-    socketio.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, debug=False,
-                 allow_unsafe_werkzeug=True)
+    args = parse_args()
+    configure_logging(args.log_level)
+
+    if args.video:
+        from src.video_worker import VideoWorker
+
+        source = int(args.video) if str(args.video).isdigit() else args.video
+        VIDEO_NAME = os.path.basename(str(args.video))
+        VIDEO_WORKER = VideoWorker(
+            source=source,
+            on_alert=emit_local_alert,
+            loop=not args.no_loop,
+            model_path=args.model,
+        )
+        VIDEO_WORKER.start()
+        log.info("Video mode: %s", args.video)
+
+    if not args.no_kafka:
+        threading.Thread(target=kafka_listener, daemon=True).start()
+
+    log.info("Dashboard running at http://localhost:%d", args.port)
+    try:
+        socketio.run(app, host=DASHBOARD_HOST, port=args.port, debug=False,
+                     allow_unsafe_werkzeug=True)
+    finally:
+        if VIDEO_WORKER is not None:
+            VIDEO_WORKER.stop()

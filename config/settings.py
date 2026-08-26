@@ -109,7 +109,24 @@ COOLDOWN_FRAMES = _env_int("COOLDOWN_FRAMES", 30)
 # time-to-collision is withheld until it has this many measurements.
 MIN_UPDATES_FOR_TTC = _env_int("MIN_UPDATES_FOR_TTC", 5)
 
+# Relative standard deviation of the monocular distance estimate. Because
+# d = f*W/p, the error grows with d^2, so the distance filter scales its
+# measurement noise with range rather than using a constant. 0.08 means a
+# 40m estimate is treated as +/- ~3.2m.
+DISTANCE_REL_SIGMA = _env_float("DISTANCE_REL_SIGMA", 0.08)
+
+# Sanity clamp on reported closing speed.
+MAX_PLAUSIBLE_SPEED_KMH = _env_float("MAX_PLAUSIBLE_SPEED_KMH", 200.0)
+
 # Wrong-way (optical flow) detection.
+# In-path target selection. A forward-collision warning should only fire for
+# objects in the ego vehicle's lane; without this a busy road raises an alert
+# for every vehicle in view. The corridor is a trapezoid, given as a fraction
+# of frame width at the bottom of the frame (near) and at the top (far).
+EGO_PATH_ENABLED = _env_bool("EGO_PATH_ENABLED", True)
+EGO_PATH_NEAR_FRAC = _env_float("EGO_PATH_NEAR_FRAC", 0.6)
+EGO_PATH_FAR_FRAC = _env_float("EGO_PATH_FAR_FRAC", 0.14)
+
 WRONG_WAY_ENABLED = _env_bool("WRONG_WAY_ENABLED", True)
 WRONG_WAY_FLOW_THRESHOLD = _env_float("WRONG_WAY_FLOW_THRESHOLD", 3.0)
 WRONG_WAY_COOLDOWN_FRAMES = _env_int("WRONG_WAY_COOLDOWN_FRAMES", 90)

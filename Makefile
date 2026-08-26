@@ -8,7 +8,10 @@ help:
 	@echo "lint         Run ruff"
 	@echo "fmt          Auto-fix lint issues"
 	@echo "kafka        Start Kafka + Zookeeper"
-	@echo "dashboard    Run the live dashboard on :5000"
+	@echo "assets       Download sample road footage into assets/"
+	@echo "dashboard    Run the live dashboard on :5000 (simulator)"
+	@echo "video        Run the dashboard on real footage"
+	@echo "demo-video   Render an annotated video + JSON report"
 	@echo "run          Run the edge pipeline (needs a camera)"
 	@echo "sim          Run the road simulator (no camera needed)"
 	@echo "demo         Fire one valid and one tampered alert"
@@ -38,8 +41,17 @@ kafka:
 kafka-down:
 	cd docker && docker compose down
 
+assets:
+	python scripts/fetch_demo_assets.py
+
 dashboard:
 	python src/dashboard_server.py
+
+video:
+	python src/dashboard_server.py --video assets/dashcam.ogv --no-kafka
+
+demo-video:
+	python scripts/run_video.py assets/dashcam.ogv --start 2650 --max-frames 500
 
 run:
 	python main.py

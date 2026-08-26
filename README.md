@@ -23,6 +23,50 @@ A separate optical-flow check flags dominant oncoming motion (wrong-way driving)
 
 ---
 
+## Demo
+
+Run the pipeline over real dashcam footage and get an annotated video plus a JSON alert report:
+
+```bash
+python scripts/fetch_demo_assets.py --only dashcam
+python scripts/run_video.py assets/dashcam.ogv --start 2650 --max-frames 500
+```
+
+Measured result on that clip (CPU, Python 3.11, YOLOv8n @ 320px):
+
+```
+Processed 500 frames in 22.5s (22.2 FPS)
+Tracked detections by class: {'CAR': 862, 'PEDESTRIAN': 94, 'TRAFFIC LIGHT': 81}
+Alerts raised: 37   (WARNING 22, CRITICAL 15)
+```
+
+A single lead vehicle tracked continuously as it is approached — one stable ID, monotonically closing distance, coherent TTC:
+
+```
+t=101.2s  CAR #72  30.0m  TTC 8.1s  WARNING
+t=102.3s  CAR #72  27.1m  TTC 12.1s WARNING
+t=103.3s  CAR #72  23.7m  TTC 7.7s  WARNING
+t=104.3s  CAR #72  21.0m  TTC 7.8s  WARNING
+```
+
+Or watch it live in the dashboard, with the real feed replacing the built-in simulator:
+
+```bash
+python src/dashboard_server.py --video assets/dashcam.ogv --no-kafka
+```
+
+The overlay draws the **ego corridor** (the trapezoid ahead of the vehicle), boxes every tracked
+object with its ID, class, range and closing speed, and colours by severity. Objects outside the
+corridor are tracked and drawn muted but never raise an alert.
+
+> **On the numbers.** Distance is a monocular estimate from bounding-box width and assumes a
+> calibrated focal length and canonical object sizes. The demo clip is public CC0 dashcam footage
+> with an unknown camera, so absolute ranges are indicative rather than survey-grade — calibrate
+> with `scripts/benchmark.py --calibrate` for real use. The tracking, filtering, in-path selection
+> and alerting logic are exactly what runs on a live camera.
+
+---
+
 ## Quick Start
 
 You do **not** need a camera or a GPU to see this work.

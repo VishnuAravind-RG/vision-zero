@@ -20,7 +20,9 @@ from config.settings import (
     CRITICAL_DISTANCE_CM,
     DANGER_DISTANCE_CM,
     DANGER_TTC_SEC,
+    DISTANCE_REL_SIGMA,
     FPS,
+    MAX_PLAUSIBLE_SPEED_KMH,
     MIN_UPDATES_FOR_TTC,
 )
 from src.geometry import is_critical
@@ -55,15 +57,26 @@ class KalmanDistanceFilter:
 
     State is `[distance_cm, velocity_cm_per_frame]`. Velocity is negative when
     the object is approaching.
+
+    Measurement noise is **range-dependent**. Monocular distance comes from
+    `d = f*W/p`, so a fixed bounding-box error of a few pixels maps to a
+    distance error that grows with d^2: at 40m a single pixel of jitter on a
+    30px-wide car moves the estimate by more than a metre. With a constant R
+    the filter trusts distant measurements far too much, and differencing them
+    produced closing speeds of 250+ km/h on static traffic footage. Scaling the
+    measurement variance with range fixes that at the source.
     """
 
-    def __init__(self, measurement_noise: float = 50.0, process_var: float = 1.0) -> None:
+    def __init__(self, rel_sigma: float = DISTANCE_REL_SIGMA,
+                 min_sigma_cm: float = 25.0, process_var: float = 1.0) -> None:
         self.kf = KalmanFilter(dim_x=2, dim_z=1)
         self.kf.F = np.array([[1.0, 1.0], [0.0, 1.0]])
         self.kf.H = np.array([[1.0, 0.0]])
         self.kf.P *= 500.0
-        self.kf.R = np.array([[measurement_noise]])
         self.kf.Q = q_discrete_white_noise(dim=2, dt=1.0, var=process_var)
+        self.rel_sigma = rel_sigma
+        self.min_sigma_cm = min_sigma_cm
+        self.kf.R = np.array([[min_sigma_cm ** 2]])
         self.initialized = False
         self.updates = 0
 
@@ -71,6 +84,10 @@ class KalmanDistanceFilter:
     def ready(self) -> bool:
         """Whether the velocity estimate has seen enough data to be trusted."""
         return self.updates >= MIN_UPDATES_FOR_TTC
+
+    def _measurement_variance(self, distance: float) -> float:
+        sigma = max(self.min_sigma_cm, self.rel_sigma * abs(distance))
+        return sigma ** 2
 
     def update(self, raw_distance: float) -> tuple[float, float]:
         """Fold in a measurement; return `(smoothed_distance, velocity)`."""
@@ -83,6 +100,7 @@ class KalmanDistanceFilter:
             self.initialized = True
             return float(raw_distance), 0.0
 
+        self.kf.R = np.array([[self._measurement_variance(raw_distance)]])
         self.kf.predict()
         self.kf.update(raw_distance)
         return self.kf.x[0].item(), self.kf.x[1].item()
@@ -96,6 +114,20 @@ class IntentEngine:
         self.cooldown_frames = cooldown_frames
         self._filters: dict[Any, KalmanDistanceFilter] = {}
         self._cooldown: dict[Any, int] = {}
+        self._speed: dict[Any, float] = {}
+
+    def _closing_speed_kmh(self, velocity_cm_per_frame: float) -> float:
+        """Smoothed closing speed in km/h, clamped to a plausible road range.
+
+        Derived from the filter's velocity state rather than by differencing
+        raw distance estimates, which is what produced implausible speeds.
+        """
+        kmh = abs(velocity_cm_per_frame) * self.fps * 0.036
+        return round(min(kmh, MAX_PLAUSIBLE_SPEED_KMH), 1)
+
+    def speed_for(self, track_id: int) -> float:
+        """Latest smoothed closing speed for a track, for display."""
+        return self._speed.get(("track", track_id), 0.0)
 
     @staticmethod
     def _key(detection: dict[str, Any]) -> Any:
@@ -152,7 +184,18 @@ class IntentEngine:
         # CRITICAL alert while the object is still far away.
         ttc = self._compute_ttc(smoothed, velocity) if distance_filter.ready else None
 
+        # Speed comes from the smoothed velocity state, not raw differencing.
+        smoothed_speed = (
+            self._closing_speed_kmh(velocity) if distance_filter.ready else 0.0
+        )
+        self._speed[key] = smoothed_speed
+
         if cooling > 0 or not is_critical(label):
+            return None
+
+        # Objects outside the ego corridor are tracked and displayed but do not
+        # raise alerts -- a warning about a car three lanes over is noise.
+        if detection.get("in_path") is False:
             return None
 
         dist_breach = smoothed < DANGER_DISTANCE_CM
@@ -176,7 +219,7 @@ class IntentEngine:
             severity=severity,
             breached=critical,
             track_id=detection.get("track_id"),
-            speed_kmh=float(detection.get("speed_kmh", 0.0)),
+            speed_kmh=smoothed_speed or float(detection.get("speed_kmh", 0.0)),
         )
 
         log.info(
@@ -190,6 +233,7 @@ class IntentEngine:
         key = ("track", track_id)
         self._filters.pop(key, None)
         self._cooldown.pop(key, None)
+        self._speed.pop(key, None)
 
     @property
     def tracked_count(self) -> int:

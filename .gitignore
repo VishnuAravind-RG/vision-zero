@@ -14,3 +14,6 @@ demo_proof_bank.json
 .coverage
 htmlcov/
 .ruff_cache/
+
+# Demo assets (downloaded via scripts/fetch_demo_assets.py)
+assets/
