@@ -1,15 +1,21 @@
 # VISION-ZERO
-### ZK-Kinematic Assault Detection Pipeline
+### Real-Time Traffic-Sign ADAS with Tamper-Evident Alerting
 
-> A cryptographically secure, DPDP Act compliant, distributed computer vision system that detects physical assault in real-time without storing any biometric data.
+> A distributed computer-vision driver-assistance system that detects traffic signs from a live camera feed, tracks them across frames, estimates distance and time-to-collision, and streams tamper-evident alerts to a live dashboard over Kafka.
 
 ---
 
 ## What It Does
 
-VISION-ZERO watches a live camera feed, detects violent physical movements (punches, kicks, tackles), generates a Zero-Knowledge cryptographic proof of the event, and fires it to a distributed Kafka message broker — all without ever storing a single frame of video or a single biometric data point.
+VISION-ZERO watches a live camera feed (dashcam, webcam, or RTSP stream) and:
 
-**The video is destroyed the instant it is analysed. Only the math survives.**
+1. Detects traffic signs (stop signs, speed limits, pedestrian crossings, school zones, yield/warning signs, traffic lights) with **YOLOv8**.
+2. Tracks each sign across frames with a **SORT (Simple Online and Realtime Tracking)** multi-object tracker, assigning a stable ID to every sign as the vehicle approaches it.
+3. Smooths the monocular distance estimate for each tracked sign with a **Kalman filter**, and derives closing speed and **Time-To-Collision (TTC)** from it.
+4. Fires an alert to a **Kafka** topic when a sign is close enough / approaching fast enough to matter, attaching an **HMAC-SHA256 tamper-evident proof** of the event.
+5. A **Flask + Socket.IO** dashboard consumes those Kafka alerts in real time, independently re-derives the HMAC over the received event, and flags the alert `INVALID` if it doesn't match — a corrupted or spoofed message is caught instantly.
+
+A separate optical-flow check on the same video stream also flags vehicles moving the wrong way down a lane.
 
 ---
 
@@ -20,56 +26,45 @@ RTSP / Webcam Stream
         │
         ▼
 ┌─────────────────────────────┐
-│   EPHEMERAL EXTRACTOR       │  extractor.py
-│   • prctl() locks RAM       │
-│   • YOLOv8-Pose → 17 joints │
-│   • frame_buf.fill(0)       │  ← video annihilated here
-│   • Lens tamper detection   │
+│   EXTRACTOR                 │  extractor.py
+│   • YOLOv8n sign detection  │
+│   • SORT multi-object track │
+│   • Optical-flow wrong-way  │
+│   • RAM wipe after inference│
 └────────────┬────────────────┘
-             │  (x,y) coordinates only
+             │  tracked sign + distance + speed
              ▼
 ┌─────────────────────────────┐
 │   INTENT ENGINE             │  intent_engine.py
-│   • deque velocity tracking │
-│   • PUNCH  > 150px / 6f     │
-│   • KICK   > 130px / 6f     │
-│   • TACKLE > 100px / 6f     │
+│   • Kalman distance filter  │
+│   • Time-to-collision calc  │
 │   • Confidence scoring      │
-│   • Cooldown anti-spam      │
+│   • Per-sign cooldown       │
 └────────────┬────────────────┘
-             │  INTENT: ASSAULT + confidence %
+             │  ALERT: sign type + distance + TTC + confidence
              ▼
 ┌─────────────────────────────┐
-│   ZK CRYPTOGRAPHIC EGRESS   │  kafka_egress.py
-│   • HMAC SHA-256 proof      │
-│   • No biometric in payload │
-│   • 50-byte JSON to Kafka   │
+│   KAFKA EGRESS               │  kafka_egress.py
+│   • HMAC-SHA256 event proof │
+│   • JSON payload to Kafka   │
 └────────────┬────────────────┘
-             │  {"event":"Assault","zk_proof":"0x..."}
+             │  {"event_type":"STOP SIGN","zk_proof":"0x..."}
              ▼
 ┌─────────────────────────────┐
-│   DASHBOARD CONSUMER        │  dashboard_server.py
+│   DASHBOARD                 │  dashboard_server.py
 │   • Kafka subscriber        │
-│   • ZK proof verification   │
+│   • HMAC proof verification │
 │   • Live web UI on :5000    │
-│   • Tamper detection        │
 └─────────────────────────────┘
 ```
 
 ---
 
-## Why This Matters
+## Why the Tamper-Evident Proof
 
-Under India's **Digital Personal Data Protection (DPDP) Act 2023**, storing biometric video footage of individuals without explicit consent creates a massive legal liability — up to ₹250 crore in penalties.
+Every alert carries an HMAC-SHA256 computed from the camera ID, the event timestamp, and a shared secret. The dashboard recomputes the same HMAC on receipt and does a constant-time comparison (`hmac.compare_digest`) before trusting the alert.
 
-VISION-ZERO eliminates this liability entirely:
-
-| Traditional CCTV | VISION-ZERO |
-|---|---|
-| Stores 30 days of facial video | Stores zero video |
-| Face-blur can be reversed by AI | Geometric coordinates cannot be unblurred |
-| One data breach = legal disaster | Nothing to breach — data never exists |
-| Passive recording | Active real-time detection |
+This is **not** a zero-knowledge proof or a cryptographic commitment scheme — it's a standard shared-secret message-authentication code, used here to detect corrupted or forged alerts in transit. That's an honest and useful guarantee on its own; it's called out here explicitly because an earlier version of this README overclaimed it as "ZK cryptography," which the code never actually implemented.
 
 ---
 
@@ -77,12 +72,12 @@ VISION-ZERO eliminates this liability entirely:
 
 | Layer | Technology |
 |---|---|
-| Computer Vision | YOLOv8n-Pose (Ultralytics) |
-| Intent Detection | Euclidean velocity vectors + centroid tracking |
-| Cryptography | HMAC SHA-256 (ZK proof simulation) |
+| Computer Vision | YOLOv8n (Ultralytics) |
+| Multi-Object Tracking | SORT (Kalman filter + Hungarian algorithm via SciPy) |
+| Distance / TTC Estimation | Kalman filter over monocular bounding-box width |
+| Message Integrity | HMAC-SHA256 |
 | Message Broker | Apache Kafka + Zookeeper (Docker) |
 | Dashboard | Flask + Flask-SocketIO + WebSockets |
-| Memory Security | Linux `prctl(PR_SET_DUMPABLE, 0)` |
 | Infrastructure | Docker Compose |
 
 ---
@@ -92,33 +87,33 @@ VISION-ZERO eliminates this liability entirely:
 ```
 vision-zero/
 ├── src/
-│   ├── extractor.py          # YOLOv8-Pose + RAM wipe
-│   ├── intent_engine.py      # Velocity math + assault classification
-│   ├── kafka_egress.py       # ZK proof generation + Kafka producer
-│   └── dashboard_server.py  # Flask web dashboard + Kafka consumer
+│   ├── extractor.py        # YOLOv8 sign detection + SORT tracking + optical-flow wrong-way check
+│   ├── intent_engine.py     # Kalman distance/TTC smoothing + alert decision logic
+│   ├── kafka_egress.py      # HMAC proof generation + Kafka producer
+│   ├── dashboard_server.py  # Flask dashboard + Kafka consumer + proof verification
+│   └── sort_tracker.py      # SORT multi-object tracker implementation
 ├── config/
-│   └── settings.py           # Centralised config via .env
+│   └── settings.py          # Centralised config via .env
 ├── scripts/
-│   ├── demo_fire.py          # Manual alert trigger (valid or tampered)
-│   ├── multi_camera_demo.py  # Simulate 3 cameras simultaneously
-│   ├── prebake_proofs.py     # Pre-generate proof bank for demo fallback
-│   └── optimize_model.py     # Export YOLOv8 to ONNX for faster inference
+│   ├── demo_fire.py         # Manually fire a valid or tampered alert for demoing
+│   └── road_simulator.py    # Simulate a vehicle approaching signs without a camera
 ├── docker/
-│   └── docker-compose.yml    # Kafka + Zookeeper
-├── main.py                   # Entry point
+│   └── docker-compose.yml   # Kafka + Zookeeper
+├── main.py                  # Entry point — runs the edge detection pipeline
 ├── requirements.txt
 └── .env
 ```
+
+`yolov8n.pt` is not committed — Ultralytics downloads it automatically on first run (see `.gitignore`).
 
 ---
 
 ## Setup & Installation
 
 ### Prerequisites
-- Ubuntu 22.04+ (or WSL2)
-- Python 3.12+
+- Python 3.10+
 - Docker + Docker Compose
-- Webcam
+- Webcam (or an RTSP stream / video file as `CAMERA_SOURCE`)
 
 ### 1. Clone the repository
 ```bash
@@ -129,7 +124,7 @@ cd vision-zero
 ### 2. Create virtual environment
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
 ```
 
 ### 3. Install dependencies
@@ -145,111 +140,85 @@ cd docker && docker-compose up -d && cd ..
 ### 5. Verify setup
 ```bash
 docker ps
-python -c "import ultralytics, cv2, numpy, confluent_kafka, dotenv; print('ALL OK')"
+python -c "import ultralytics, cv2, numpy, confluent_kafka, dotenv, filterpy, scipy; print('ALL OK')"
 ```
 
 ---
 
 ## Running the System
 
-Open 3 terminals:
+Open 2–3 terminals:
 
-**Terminal 1 — Live web dashboard**
+**Terminal 1 — Live dashboard**
 ```bash
-source .venv/bin/activate
 python src/dashboard_server.py
 ```
-Open browser at `http://localhost:5000`
+Open `http://localhost:5000`.
 
-**Terminal 2 — Edge detection pipeline**
+**Terminal 2 — Edge detection pipeline (needs a camera)**
 ```bash
-source .venv/bin/activate
 python main.py
 ```
 
-**Terminal 3 — Demo scripts**
+**Terminal 3 — No camera available? Simulate approaching signs instead**
 ```bash
-source .venv/bin/activate
+python scripts/road_simulator.py
+```
 
-# Fire a valid cryptographic proof
+**Demo helpers**
+```bash
+# Fire one valid alert
 python scripts/demo_fire.py
 
-# Fire a TAMPERED proof — dashboard shows INVALID
+# Fire a deliberately tampered alert — dashboard shows INVALID
 python scripts/demo_fire.py --tamper
 
-# Simulate 3 cameras simultaneously
-python scripts/multi_camera_demo.py
+# Fire an alert that breaches the danger threshold
+python scripts/demo_fire.py --breach
 ```
 
 ---
 
 ## How Detection Works
 
-YOLOv8-Pose extracts 17 skeleton joint coordinates (COCO format) from each frame. The Intent Engine tracks the wrist and ankle positions across a sliding window of 6 frames and calculates the Euclidean displacement velocity.
+For each tracked sign, the Kalman-smoothed distance and its derivative (closing velocity) give:
 
 ```
-velocity = ‖position_frame6 - position_frame1‖
-
-PUNCH  triggered if wrist  velocity > 150px
-KICK   triggered if ankle  velocity > 130px
-TACKLE triggered if body   centroid drops > 100px
+TTC = |smoothed_distance / (velocity * FPS)|
 ```
 
-A confidence score is calculated as:
-```
-confidence = ((velocity - threshold) / threshold) × 100 + 60
-```
+An alert fires when the sign is a recognized critical type **and** either:
+- smoothed distance < `DANGER_DISTANCE_CM` (default 300cm), or
+- computed TTC < `DANGER_TTC_SEC` (default 2.0s)
 
-A 20-frame cooldown prevents duplicate alerts after each detection.
+A per-sign cooldown (`COOLDOWN_FRAMES`) prevents duplicate alerts on the same sign while it's still in frame.
 
 ---
 
-## The ZK Proof
+## The Alert Payload
 
-When an assault is detected, the system generates a cryptographic proof:
-
-```python
-raw_event = f"ASSAULT_{camera_id}_{timestamp}"
-zk_proof  = HMAC-SHA256(secret_key, raw_event)
-```
-
-The payload fired to Kafka:
 ```json
 {
-  "event": "Assault",
-  "event_type": "PUNCH",
-  "confidence": 87.3,
-  "location": "Aisle_4_Camera",
+  "event": "TrafficSign",
+  "event_type": "STOP SIGN",
+  "severity": "CRITICAL",
+  "confidence": 91.4,
+  "distance_cm": 185.0,
+  "ttc_seconds": 1.4,
+  "speed_kmh": 42.0,
+  "track_id": 7,
+  "breached": true,
+  "location": "Road_Camera_1",
   "timestamp": "1711234567.891",
   "zk_proof": "0xede880d838fa68fa..."
 }
-```
-
-The dashboard verifies the proof using `hmac.compare_digest()` — a timing-safe comparison. A tampered proof is instantly detected and flagged.
-
----
-
-## Demo Fallback
-
-If the webcam fails during demo, pre-baked proofs ensure the presentation continues:
-
-```bash
-# Generate proof bank (run once before demo)
-python scripts/prebake_proofs.py
-
-# Fire instantly during demo
-python scripts/demo_fire.py
 ```
 
 ---
 
 ## Scalability
 
-The edge nodes do 99% of the compute. The central Kafka broker only receives a 50-byte JSON string when a crime occurs.
-
-- 1 camera → 1 edge node → negligible Kafka load
-- 50,000 cameras → 50,000 edge nodes → still negligible Kafka load
-- Linear horizontal scaling with zero central bottleneck
+The edge node does the heavy compute (detection, tracking, filtering). The central Kafka broker only ever receives a small JSON payload when a sign crosses a danger threshold — the design scales horizontally with the number of camera nodes rather than the volume of raw video.
 
 ---
 
@@ -271,10 +240,14 @@ COOLDOWN_FRAMES=10
 
 ---
 
+## Project History
+
+This started at the hackathon as a physical-assault detection concept (pose-based punch/kick/tackle recognition) before pivoting mid-event to the traffic-sign ADAS system described above. This README used to describe the abandoned assault-detection version; it's now been rewritten to match what the code actually does.
+
 ## Built At
 
-**Prayacthon 2026** — MIT Chromepet  
-Theme: Computer Vision  
+**Prayacthon 2026** — MIT Chromepet
+Theme: Computer Vision
 Stack: Python · YOLOv8 · Kafka · Flask · Docker
 
 ---

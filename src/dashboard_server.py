@@ -83,7 +83,7 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
 <body>
 <div class="header">
   <div class="logo">VISION<span>-ZERO</span> ADAS</div>
-  <div class="live"><div class="dot"></div>LIVE — SORT TRACKING | KALMAN TTC | PEDERSEN ZK</div>
+  <div class="live"><div class="dot"></div>LIVE — SORT TRACKING | KALMAN TTC | HMAC AUDIT</div>
 </div>
 <div class="main">
   <div class="left">

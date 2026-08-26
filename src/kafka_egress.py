@@ -1,18 +1,13 @@
 import sys, os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-import json, time, hmac, hashlib, secrets
+import json, time, hmac, hashlib
 from confluent_kafka import Producer
 from config.settings import KAFKA_BOOTSTRAP_SERVERS, ZK_SECRET_KEY
 
-def pedersen_commitment(event_scalar: float, secret_key: bytes) -> str:
-    r   = secrets.randbelow(2**256)
-    v   = int(abs(event_scalar) * 1000) % (2**256)
-    MOD = 2**256 - 2**32 - 2**9 - 2**8 - 2**7 - 2**6 - 2**4 - 1
-    G   = int(hashlib.sha256(b"generator_G").hexdigest(), 16)
-    H   = int(hashlib.sha256(b"generator_H").hexdigest(), 16)
-    C   = (pow(G, v, MOD) * pow(H, r, MOD)) % MOD
-    return f"0x{hmac.new(secret_key, str(C).encode(), hashlib.sha256).hexdigest()}"
+def generate_tamper_proof(camera_id: str, timestamp: str, secret_key: bytes) -> str:
+    raw_event = f"SIGN_{camera_id}_{timestamp}"
+    return f"0x{hmac.new(secret_key, raw_event.encode(), hashlib.sha256).hexdigest()}"
 
 class ZKKafkaEgress:
     def __init__(self):
@@ -27,9 +22,8 @@ class ZKKafkaEgress:
                    distance=None, ttc=None, breached=False,
                    topic=None, severity="WARNING", speed_kmh=0.0, track_id=None):
 
-        timestamp    = str(time.time())
-        event_scalar = ttc if ttc else confidence
-        zk_proof     = pedersen_commitment(event_scalar, self.secret_key)
+        timestamp = str(time.time())
+        zk_proof  = generate_tamper_proof(camera_id, timestamp, self.secret_key)
 
         payload = {
             "event":       "TrafficSign",
