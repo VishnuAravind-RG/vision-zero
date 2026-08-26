@@ -1,0 +1,13 @@
+# Development and test dependencies.
+#
+# The core logic tests (kalman, geometry, tracker, intent engine, integrity)
+# need only the light dependencies below -- no torch, no OpenCV -- so CI stays
+# fast. Install requirements.txt too if you want to run the full pipeline.
+
+numpy>=1.26,<3
+scipy>=1.13,<2
+python-dotenv>=1.0,<2
+
+pytest>=8.0
+pytest-cov>=5.0
+ruff>=0.6

@@ -1,257 +1,219 @@
 # VISION-ZERO
 ### Real-Time Traffic-Sign ADAS with Tamper-Evident Alerting
 
-> A distributed computer-vision driver-assistance system that detects traffic signs from a live camera feed, tracks them across frames, estimates distance and time-to-collision, and streams tamper-evident alerts to a live dashboard over Kafka.
+[![CI](https://github.com/VishnuAravind-RG/vision-zero/actions/workflows/ci.yml/badge.svg)](https://github.com/VishnuAravind-RG/vision-zero/actions/workflows/ci.yml)
+
+A distributed computer-vision driver-assistance pipeline: it detects traffic signs from a live camera feed, tracks each one across frames, estimates distance and time-to-collision, and streams cryptographically tamper-evident alerts to a live dashboard over Kafka.
 
 ---
 
 ## What It Does
 
-VISION-ZERO watches a live camera feed (dashcam, webcam, or RTSP stream) and:
+```
+camera ──► YOLOv8 detect ──► SORT track ──► Kalman distance/TTC ──► HMAC sign ──► Kafka ──► dashboard verify
+```
 
-1. Detects traffic signs (stop signs, speed limits, pedestrian crossings, school zones, yield/warning signs, traffic lights) with **YOLOv8**.
-2. Tracks each sign across frames with a **SORT (Simple Online and Realtime Tracking)** multi-object tracker, assigning a stable ID to every sign as the vehicle approaches it.
-3. Smooths the monocular distance estimate for each tracked sign with a **Kalman filter**, and derives closing speed and **Time-To-Collision (TTC)** from it.
-4. Fires an alert to a **Kafka** topic when a sign is close enough / approaching fast enough to matter, attaching an **HMAC-SHA256 tamper-evident proof** of the event.
-5. A **Flask + Socket.IO** dashboard consumes those Kafka alerts in real time, independently re-derives the HMAC over the received event, and flags the alert `INVALID` if it doesn't match — a corrupted or spoofed message is caught instantly.
+1. **Detect** — YOLOv8 finds driver-relevant objects in each frame.
+2. **Track** — a SORT tracker (Kalman filter + Hungarian matching on IoU) gives each object a stable ID, so the system reasons about *one sign getting closer* rather than a stream of unrelated boxes.
+3. **Estimate** — per-track Kalman filters smooth the monocular distance estimate; the filter's velocity state yields closing speed and **time-to-collision**.
+4. **Alert** — when a sign crosses a distance or TTC threshold, an alert is signed with HMAC-SHA256 and published to Kafka.
+5. **Verify** — the dashboard recomputes the HMAC in constant time and visibly rejects anything that doesn't match.
 
-A separate optical-flow check on the same video stream also flags vehicles moving the wrong way down a lane.
+A separate optical-flow check flags dominant oncoming motion (wrong-way driving).
+
+---
+
+## Quick Start
+
+You do **not** need a camera or a GPU to see this work.
+
+```bash
+git clone https://github.com/VishnuAravind-RG/vision-zero.git
+cd vision-zero
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+
+# Core logic only -- no torch, no OpenCV. Installs in seconds.
+pip install -r requirements-dev.txt
+pytest                                              # 82 tests
+
+# Watch the full alerting pipeline run on simulated approaches
+python scripts/road_simulator.py --scenarios 3 --no-kafka --fast
+```
+
+Expected output:
+
+```
+Approaching STOP SIGN from 73m at 60 km/h (track #1000)
+ALERT STOP SIGN id=1000 dist=3338cm ttc=1.95s conf=86.0% severity=CRITICAL
+ALERT STOP SIGN id=1000 dist=1607cm ttc=0.91s conf=91.1% severity=CRITICAL
+```
+
+### Full pipeline
+
+```bash
+pip install -r requirements.txt          # adds ultralytics, OpenCV, Kafka client
+cp .env.example .env                     # then set ZK_SECRET_KEY
+make kafka                               # Kafka + Zookeeper via Docker
+make dashboard                           # http://localhost:5000
+make run                                 # edge pipeline (needs a camera)
+```
+
+Demo the integrity check without a camera:
+
+```bash
+python scripts/demo_fire.py              # dashboard shows PROOF VALID
+python scripts/demo_fire.py --tamper     # dashboard shows TAMPERED - REJECTED
+```
 
 ---
 
 ## Architecture
 
-```
-RTSP / Webcam Stream
-        │
-        ▼
-┌─────────────────────────────┐
-│   EXTRACTOR                 │  extractor.py
-│   • YOLOv8n sign detection  │
-│   • SORT multi-object track │
-│   • Optical-flow wrong-way  │
-│   • RAM wipe after inference│
-└────────────┬────────────────┘
-             │  tracked sign + distance + speed
-             ▼
-┌─────────────────────────────┐
-│   INTENT ENGINE             │  intent_engine.py
-│   • Kalman distance filter  │
-│   • Time-to-collision calc  │
-│   • Confidence scoring      │
-│   • Per-sign cooldown       │
-└────────────┬────────────────┘
-             │  ALERT: sign type + distance + TTC + confidence
-             ▼
-┌─────────────────────────────┐
-│   KAFKA EGRESS               │  kafka_egress.py
-│   • HMAC-SHA256 event proof │
-│   • JSON payload to Kafka   │
-└────────────┬────────────────┘
-             │  {"event_type":"STOP SIGN","zk_proof":"0x..."}
-             ▼
-┌─────────────────────────────┐
-│   DASHBOARD                 │  dashboard_server.py
-│   • Kafka subscriber        │
-│   • HMAC proof verification │
-│   • Live web UI on :5000    │
-└─────────────────────────────┘
-```
+| Stage | Module | Responsibility |
+|---|---|---|
+| Ingest & detect | `src/extractor.py` | Camera I/O, YOLO inference, frame wiping, optical-flow wrong-way check |
+| Class mapping | `src/geometry.py` | Model class → canonical event, monocular distance estimation |
+| Tracking | `src/sort_tracker.py` | SORT: per-object Kalman filter + IoU association |
+| Filtering | `src/kalman.py` | Dependency-free linear Kalman filter (Joseph-form update) |
+| Decision | `src/intent_engine.py` | Distance smoothing, TTC, severity, per-track cooldown |
+| Egress | `src/kafka_egress.py` | HMAC signing, topic routing, offline degradation |
+| Dashboard | `src/dashboard_server.py` | Kafka consumer, proof verification, live UI |
+
+**Topic routing:** breaching alerts go to `fleet_hr_topic`, advisory alerts to `maps_api_topic`; the dashboard subscribes to both plus the primary `vision_zero_alerts` topic used by the demo scripts.
 
 ---
 
-## Why the Tamper-Evident Proof
+## What the Stock Model Can Actually Detect
 
-Every alert carries an HMAC-SHA256 computed from the camera ID, the event timestamp, and a shared secret. The dashboard recomputes the same HMAC on receipt and does a constant-time comparison (`hmac.compare_digest`) before trusting the alert.
+`yolov8n.pt` ships with **COCO** weights, which contain exactly three driver-relevant classes:
 
-This is **not** a zero-knowledge proof or a cryptographic commitment scheme — it's a standard shared-secret message-authentication code, used here to detect corrupted or forged alerts in transit. That's an honest and useful guarantee on its own; it's called out here explicitly because an earlier version of this README overclaimed it as "ZK cryptography," which the code never actually implemented.
-
----
-
-## Tech Stack
-
-| Layer | Technology |
+| COCO class | Reported as |
 |---|---|
-| Computer Vision | YOLOv8n (Ultralytics) |
-| Multi-Object Tracking | SORT (Kalman filter + Hungarian algorithm via SciPy) |
-| Distance / TTC Estimation | Kalman filter over monocular bounding-box width |
-| Message Integrity | HMAC-SHA256 |
-| Message Broker | Apache Kafka + Zookeeper (Docker) |
-| Dashboard | Flask + Flask-SocketIO + WebSockets |
-| Infrastructure | Docker Compose |
+| `stop sign` | STOP SIGN |
+| `traffic light` | TRAFFIC LIGHT |
+| `person` | PEDESTRIAN |
 
----
+COCO has **no** "speed limit", "no entry", "yield" or "school zone" class. To detect real regulatory signs, train or download a traffic-sign model (GTSRB, Mapillary Traffic Sign) and set `MODEL_PATH` — any class it reports is accepted automatically.
 
-## Project Structure
-
-```
-vision-zero/
-├── src/
-│   ├── extractor.py        # YOLOv8 sign detection + SORT tracking + optical-flow wrong-way check
-│   ├── intent_engine.py     # Kalman distance/TTC smoothing + alert decision logic
-│   ├── kafka_egress.py      # HMAC proof generation + Kafka producer
-│   ├── dashboard_server.py  # Flask dashboard + Kafka consumer + proof verification
-│   └── sort_tracker.py      # SORT multi-object tracker implementation
-├── config/
-│   └── settings.py          # Centralised config via .env
-├── scripts/
-│   ├── demo_fire.py         # Manually fire a valid or tampered alert for demoing
-│   └── road_simulator.py    # Simulate a vehicle approaching signs without a camera
-├── docker/
-│   └── docker-compose.yml   # Kafka + Zookeeper
-├── main.py                  # Entry point — runs the edge detection pipeline
-├── requirements.txt
-└── .env
-```
-
-`yolov8n.pt` is not committed — Ultralytics downloads it automatically on first run (see `.gitignore`).
-
----
-
-## Setup & Installation
-
-### Prerequisites
-- Python 3.10+
-- Docker + Docker Compose
-- Webcam (or an RTSP stream / video file as `CAMERA_SOURCE`)
-
-### 1. Clone the repository
-```bash
-git clone https://github.com/VishnuAravind-RG/vision-zero.git
-cd vision-zero
-```
-
-### 2. Create virtual environment
-```bash
-python3 -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-```
-
-### 3. Install dependencies
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Start Kafka
-```bash
-cd docker && docker-compose up -d && cd ..
-```
-
-### 5. Verify setup
-```bash
-docker ps
-python -c "import ultralytics, cv2, numpy, confluent_kafka, dotenv, filterpy, scipy; print('ALL OK')"
-```
-
----
-
-## Running the System
-
-Open 2–3 terminals:
-
-**Terminal 1 — Live dashboard**
-```bash
-python src/dashboard_server.py
-```
-Open `http://localhost:5000`.
-
-**Terminal 2 — Edge detection pipeline (needs a camera)**
-```bash
-python main.py
-```
-
-**Terminal 3 — No camera available? Simulate approaching signs instead**
-```bash
-python scripts/road_simulator.py
-```
-
-**Demo helpers**
-```bash
-# Fire one valid alert
-python scripts/demo_fire.py
-
-# Fire a deliberately tampered alert — dashboard shows INVALID
-python scripts/demo_fire.py --tamper
-
-# Fire an alert that breaches the danger threshold
-python scripts/demo_fire.py --breach
-```
+> An earlier version of this project filtered detections against a list of eight sign names. Because the model could never emit six of them, those entries silently matched nothing while the README advertised full support. See [Project History](#project-history).
 
 ---
 
 ## How Detection Works
 
-For each tracked sign, the Kalman-smoothed distance and its derivative (closing velocity) give:
+Distance comes from the pinhole relation:
 
 ```
-TTC = |smoothed_distance / (velocity * FPS)|
+distance_cm = (real_world_width_cm × focal_length_px) / bbox_width_px
 ```
 
-An alert fires when the sign is a recognized critical type **and** either:
-- smoothed distance < `DANGER_DISTANCE_CM` (default 300cm), or
-- computed TTC < `DANGER_TTC_SEC` (default 2.0s)
+Real-world width is per class (a traffic light is narrower than a stop sign, so the same pixel width means it is closer). Calibrate focal length for your camera:
 
-A per-sign cooldown (`COOLDOWN_FRAMES`) prevents duplicate alerts on the same sign while it's still in frame.
+```bash
+python scripts/benchmark.py --calibrate <known_distance_cm> <measured_px_width> <real_width_cm>
+```
+
+That raw estimate is far too noisy to differentiate directly — a few pixels of box jitter swings it by tens of centimetres. Each track therefore gets a constant-velocity Kalman filter over distance, and TTC comes from the filter's velocity state:
+
+```
+TTC_seconds = smoothed_distance_cm / (closing_speed_cm_per_frame × fps)
+```
+
+TTC is withheld until the filter has ≥5 measurements, since an unconverged velocity estimate otherwise produces a wild TTC and a spurious CRITICAL alert while the sign is still far away.
+
+**Thresholds** (all configurable, in centimetres):
+
+| Condition | Default | Result |
+|---|---|---|
+| distance < 3000cm (30m) | advisory | `WARNING` |
+| distance < 1500cm (15m) | escalated | `CRITICAL` |
+| TTC < 2.0s | escalated | `CRITICAL` + `breached` |
+
+A per-track cooldown prevents one approach from firing an alert every frame.
 
 ---
 
-## The Alert Payload
+## The Integrity Model
 
-```json
-{
-  "event": "TrafficSign",
-  "event_type": "STOP SIGN",
-  "severity": "CRITICAL",
-  "confidence": 91.4,
-  "distance_cm": 185.0,
-  "ttc_seconds": 1.4,
-  "speed_kmh": 42.0,
-  "track_id": 7,
-  "breached": true,
-  "location": "Road_Camera_1",
-  "timestamp": "1711234567.891",
-  "zk_proof": "0xede880d838fa68fa..."
-}
+Every alert carries an HMAC-SHA256 over `SIGN_{camera_id}_{timestamp}`, keyed by a shared secret. The dashboard recomputes it and compares with `hmac.compare_digest` (constant-time), rejecting anything that fails.
+
+This detects corruption and forgery in transit. It is **a message authentication code, not a zero-knowledge proof** — the `zk_proof` field name is historical, kept for wire compatibility. It does not provide privacy, and because both ends share one secret it authenticates the *channel*, not a specific producer. Per-node keypairs and signed timestamps to prevent replay would be the next step.
+
+---
+
+## Testing
+
+```bash
+make test          # 82 tests
+make cov           # with coverage report
+make lint          # ruff
 ```
+
+Core-logic coverage: `geometry` 100%, `intent_engine` 99%, `kalman` 97%, `sort_tracker` 96%.
+
+The suite needs only numpy + python-dotenv, so it runs in CI in seconds without downloading torch. CI additionally runs the whole suite **without scipy** installed, to prove the tracker's greedy-matching fallback works.
+
+Notable regression tests:
+
+- `test_integrity.py` — producer/verifier round-trip, single-bit tamper detection, replayed timestamps
+- `test_sort_tracker.py::test_detections_are_not_applied_to_the_wrong_track` — track index misalignment
+- `test_intent_engine.py::test_separate_tracks_do_not_share_cooldown` — per-track state isolation
+- `test_kalman.py::test_covariance_stays_positive_semidefinite` — 500-step numerical stability
+
+---
+
+## Benchmarks
+
+```bash
+python scripts/benchmark.py --tracker-only    # no model download needed
+python scripts/benchmark.py                   # includes YOLO inference
+```
+
+Tracking overhead is negligible next to inference — SORT updates 4 objects in **~0.34 ms mean / 0.43 ms p95** (Python 3.14, CPU), leaving effectively the whole frame budget to the detector. Re-run on your own hardware rather than trusting these numbers.
 
 ---
 
 ## Scalability
 
-The edge node does the heavy compute (detection, tracking, filtering). The central Kafka broker only ever receives a small JSON payload when a sign crosses a danger threshold — the design scales horizontally with the number of camera nodes rather than the volume of raw video.
+Edge nodes do the heavy compute. The broker only receives a small JSON payload when a sign crosses a threshold, so load scales with the number of *alerts*, not the volume of raw video. Adding cameras adds edge nodes, not central bottleneck.
 
 ---
 
-## Environment Variables
+## Configuration
 
-Create a `.env` file:
-
-```env
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092
-ZK_SECRET_KEY=your_secret_key_here
-CAMERA_SOURCE=0
-KAFKA_TOPIC=vision_zero_alerts
-HISTORY_SIZE=6
-PUNCH_THRESHOLD=150.0
-KICK_THRESHOLD=130.0
-TACKLE_THRESHOLD=100.0
-COOLDOWN_FRAMES=10
-```
+All configuration is environment-driven and resolved in `config/settings.py`; no module reads `os.environ` directly. See [`.env.example`](.env.example) for every option with defaults.
 
 ---
 
 ## Project History
 
-This started at the hackathon as a physical-assault detection concept (pose-based punch/kick/tackle recognition) before pivoting mid-event to the traffic-sign ADAS system described above. This README used to describe the abandoned assault-detection version; it's now been rewritten to match what the code actually does.
+This began at a hackathon as a **pose-based physical-assault detector**, then pivoted mid-event into the traffic-sign ADAS described above. The README was never updated to match, which left the repository documenting a system the code no longer implemented.
 
-## Built At
+It has since been repaired. Bugs found and fixed during that pass:
 
-**Prayacthon 2026** — MIT Chromepet
-Theme: Computer Vision
-Stack: Python · YOLOv8 · Kafka · Flask · Docker
+| Bug | Effect |
+|---|---|
+| Producer signed a randomised commitment; verifier checked a plain HMAC | The two could never match — **every genuine live alert was reported as tampered** |
+| Dashboard subscribed only to `vision_zero_alerts` while the pipeline published to routing topics | Live alerts never reached the UI; only the demo script appeared to work |
+| Dashboard fabricated a random hex string as the displayed "proof" and counted every alert as verified | The verification UI was theatre |
+| Sign list contained six classes COCO cannot emit | Silently matched nothing |
+| Tracker compressed its prediction array after building it, shifting indices | Detections could be applied to the wrong track |
+| Cooldown and distance filters keyed by class label | A second sign of the same type was suppressed by the first's cooldown |
+| `severity` was read but never set | Every alert defaulted to `WARNING` |
+| Detector confidence overwritten with a hardcoded `80.0` | Real scores discarded |
+| Wrong-way check had no cooldown | Flooded the topic while motion persisted |
+| Alert thresholds of 300cm/150cm | Physically meaningless for a vehicle |
+| `filterpy` (unmaintained since 2018) and unused `ecdsa` | Frequent install failures |
+
+Dead modules from the abandoned assault-detection version were removed, and the "zero-knowledge" claim was corrected to an honest description of the HMAC scheme.
 
 ---
 
+## Built At
+
+**Prayacthon 2026** — MIT Chromepet · Theme: Computer Vision
+Stack: Python · YOLOv8 · Kafka · Flask · Docker
+
 ## License
 
-MIT License — built for educational and demonstration purposes.
+MIT

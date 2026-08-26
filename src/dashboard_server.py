@@ -1,14 +1,40 @@
-import sys, os
+"""Live dashboard: consumes signed alerts from Kafka and verifies them.
+
+The consumer subscribes to every topic the pipeline routes to. An earlier
+version subscribed only to the primary topic while the pipeline published to
+the fleet/maps routing topics, so live alerts never reached the UI at all and
+only the demo script appeared to work.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-import json, hmac, hashlib, threading
-from flask import Flask, render_template_string
+import json
+import threading
+
+from flask import Flask, jsonify, render_template_string
 from flask_socketio import SocketIO
-from confluent_kafka import Consumer
-from config.settings import KAFKA_BOOTSTRAP_SERVERS, ZK_SECRET_KEY, KAFKA_TOPIC
+
+from config.settings import (
+    DASHBOARD_HOST,
+    DASHBOARD_PORT,
+    DASHBOARD_TOPICS,
+    KAFKA_BOOTSTRAP_SERVERS,
+    ZK_SECRET_KEY,
+)
+from src.kafka_egress import verify_tamper_proof
+from src.logging_config import configure_logging, get_logger
+
+log = get_logger(__name__)
 
 app = Flask(__name__)
 socketio = SocketIO(app, cors_allowed_origins="*")
+
+STATS = {"received": 0, "verified": 0, "rejected": 0}
 
 
 DASHBOARD_HTML = """
@@ -183,33 +209,50 @@ function updateTrackPills(trackId, label) {
   });
 }
 
+// `data.proof` is null for locally simulated events. Only alerts that actually
+// arrived over Kafka carry a proof, and only those are counted as verified --
+// the previous version fabricated a random hex string here and incremented the
+// VERIFIED counter for every card, including simulated ones.
 function addCard(data){
   const w=document.getElementById('kw');
   const d=document.createElement('div');
   const sev = data.severity || 'WARNING';
   const sevClass = sev==='CRITICAL'?'kbr':'kal';
   d.className='kcard '+sevClass;
-  const proof='0x'+Math.random().toString(16).slice(2,18)+'...';
+  const simulated = !data.proof;
+  const proofTxt = simulated
+    ? 'SIMULATED — no cryptographic proof'
+    : 'HMAC: '+data.proof.substring(0,26)+'...';
   const tidStr = data.track_id!==null&&data.track_id!==undefined ? `<span class="kid">ID#${data.track_id}</span>` : '';
   const badgeClass = sev==='CRITICAL'?'bb2':sev==='WARNING'?'bw':'bv';
   const badgeTxt = data.breached?'DRIVER BREACHED':sev;
+  let verifyBadge='';
+  if(!simulated){
+    verifyBadge = data.verified
+      ? '<span class="badge bv">PROOF VALID</span>'
+      : '<span class="badge bb2">TAMPERED — REJECTED</span>';
+  } else {
+    verifyBadge = '<span class="badge bw">SIMULATED</span>';
+  }
   d.innerHTML=`
     <div class="ksign ${sev==='CRITICAL'?'r':''}">${data.sign} ${tidStr}</div>
     <div class="krow"><span class="kk">Distance</span><span class="kv">${data.dist?Math.round(data.dist)+'cm':'—'}</span></div>
     <div class="krow"><span class="kk">TTC</span><span class="kv">${data.ttc?data.ttc.toFixed(1)+'s':'N/A'}</span></div>
     <div class="krow"><span class="kk">Speed</span><span class="kv">${data.speed||0} km/h</span></div>
     <div class="krow"><span class="kk">Confidence</span><span class="kv">${data.conf}%</span></div>
-    <div class="kproof">ZK: ${proof}</div>
-    <span class="badge ${badgeClass}">${badgeTxt}</span>
+    <div class="kproof">${proofTxt}</div>
+    <span class="badge ${badgeClass}">${badgeTxt}</span> ${verifyBadge}
   `;
   w.prepend(d);
   while(w.children.length>3)w.removeChild(w.lastChild);
-  tot++;if(data.breached)brs++;ver++;
+  tot++;
+  if(data.breached)brs++;
+  if(!simulated && data.verified)ver++;
   document.getElementById('st').textContent=tot;
   document.getElementById('sb').textContent=brs;
   document.getElementById('sv2').textContent=ver;
   document.getElementById('ha').textContent=tot;
-  sessionLog.push({...data, ts: ts(), proof});
+  sessionLog.push({...data, ts: ts()});
 }
 
 function alarm(txt,hard){
@@ -386,11 +429,21 @@ document.getElementById('bb').onclick=()=>{forceB=true;addLog('[DEMO] Forcing br
 
 const socket=io();
 socket.on('alert',function(d){
-  addCard({sign:d.event_type,dist:d.distance_cm,ttc:d.ttc_seconds,conf:d.confidence,speed:d.speed_kmh||0,breached:d.breached,severity:d.severity||'WARNING',track_id:d.track_id});
+  addCard({
+    sign:d.event_type, dist:d.distance_cm, ttc:d.ttc_seconds, conf:d.confidence,
+    speed:d.speed_kmh||0, breached:d.breached, severity:d.severity||'WARNING',
+    track_id:d.track_id, proof:d.zk_proof, verified:d.verified
+  });
   if(d.track_id!==null&&d.track_id!==undefined) updateTrackPills(d.track_id, d.event_type);
-  addLog('[KAFKA LIVE] '+d.event_type+' ID#'+d.track_id+' '+d.zk_proof.substring(0,16)+'...',d.breached?'b':'a');
-  if(d.breached)alarm('BRAKE NOW — '+d.event_type,true);
-  if(d.confidence) pushConfidence(Math.round(d.confidence-Math.random()*15), d.confidence);
+  const proofTag=(d.zk_proof||'').substring(0,16);
+  if(d.verified){
+    addLog('[KAFKA LIVE] '+d.event_type+' ID#'+d.track_id+' '+proofTag+'... VERIFIED',d.breached?'b':'a');
+  } else {
+    addLog('[KAFKA LIVE] '+d.event_type+' ID#'+d.track_id+' PROOF INVALID — REJECTED','b');
+  }
+  // Only act on alerts whose proof checks out; an unverified alert may be forged.
+  if(d.breached && d.verified) alarm('BRAKE NOW — '+d.event_type,true);
+  if(d.confidence) pushConfidence(Math.round(d.confidence), d.confidence);
 });
 
 nxt=30; frame();
@@ -399,39 +452,83 @@ nxt=30; frame();
 </html>
 """
 
-def verify_proof(camera_id, timestamp, received_proof):
-    raw = f"SIGN_{camera_id}_{timestamp}"
-    expected = hmac.new(ZK_SECRET_KEY, raw.encode(), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(f"0x{expected}", received_proof)
+def verify_proof(camera_id, timestamp, received_proof) -> bool:
+    """Constant-time check that an alert was signed with our shared secret."""
+    return verify_tamper_proof(camera_id, timestamp, received_proof, ZK_SECRET_KEY)
 
-def kafka_listener():
+
+def handle_message(raw: bytes) -> dict | None:
+    """Decode, verify and broadcast one Kafka message."""
+    payload = json.loads(raw.decode("utf-8"))
+
+    required = ("location", "timestamp", "zk_proof")
+    if any(field not in payload for field in required):
+        log.warning("Discarding malformed alert missing %s", required)
+        return None
+
+    payload["verified"] = verify_proof(
+        payload["location"], payload["timestamp"], payload["zk_proof"]
+    )
+
+    STATS["received"] += 1
+    if payload["verified"]:
+        STATS["verified"] += 1
+    else:
+        STATS["rejected"] += 1
+        log.warning(
+            "TAMPERED alert rejected: %s from %s",
+            payload.get("event_type"), payload.get("location"),
+        )
+
+    socketio.emit("alert", payload)
+    return payload
+
+
+def kafka_listener() -> None:
+    try:
+        from confluent_kafka import Consumer
+    except ImportError:
+        log.error("confluent_kafka not installed - dashboard will show simulation only")
+        return
+
     consumer = Consumer({
-        'bootstrap.servers': KAFKA_BOOTSTRAP_SERVERS,
-        'group.id': 'vision_zero_adas_dashboard',
-        'auto.offset.reset': 'latest',
+        "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
+        "group.id": "vision_zero_adas_dashboard",
+        "auto.offset.reset": "latest",
     })
-    consumer.subscribe([KAFKA_TOPIC])
+    consumer.subscribe(DASHBOARD_TOPICS)
+    log.info("Subscribed to %s", ", ".join(DASHBOARD_TOPICS))
+
     while True:
         msg = consumer.poll(timeout=0.5)
-        if msg is None or msg.error():
+        if msg is None:
+            continue
+        if msg.error():
+            log.debug("Kafka: %s", msg.error())
             continue
         try:
-            payload = json.loads(msg.value().decode('utf-8'))
-            payload['verified'] = verify_proof(
-                payload['location'],
-                payload['timestamp'],
-                payload['zk_proof']
-            )
-            socketio.emit('alert', payload)
-        except Exception as e:
-            print(f"[WARN] {e}")
+            handle_message(msg.value())
+        except json.JSONDecodeError:
+            log.warning("Discarding non-JSON message")
+        except Exception as exc:
+            log.warning("Error handling alert: %s", exc)
+
 
 @app.route('/')
 def index():
     return render_template_string(DASHBOARD_HTML)
 
+
+@app.route('/healthz')
+def healthz():
+    """Liveness probe plus verification counters."""
+    return jsonify({"status": "ok", **STATS})
+
+
 if __name__ == '__main__':
+    configure_logging()
     t = threading.Thread(target=kafka_listener, daemon=True)
     t.start()
-    print("\n[DASHBOARD] Running at http://localhost:5000")
-    socketio.run(app, host='0.0.0.0', port=5000, debug=False)
+    log.info("Dashboard running at http://localhost:%d", DASHBOARD_PORT)
+    socketio.run(app, host=DASHBOARD_HOST, port=DASHBOARD_PORT, debug=False,
+                 allow_unsafe_werkzeug=True)

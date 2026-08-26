@@ -8,3 +8,9 @@ __pycache__/
 *.avi
 .DS_Store
 demo_proof_bank.json
+
+# Test / tooling artefacts
+.pytest_cache/
+.coverage
+htmlcov/
+.ruff_cache/

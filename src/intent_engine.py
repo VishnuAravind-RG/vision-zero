@@ -1,93 +1,196 @@
-import sys, os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+"""Decides when a tracked sign becomes a driver alert.
+
+Raw monocular distance estimates are far too noisy to differentiate on
+directly -- a few pixels of bounding-box jitter swings the estimate by tens of
+centimetres, and naively differencing that produces wild closing speeds. Each
+track therefore gets its own constant-velocity Kalman filter over distance; the
+filter's velocity state is what time-to-collision is derived from.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
-from collections import deque
-from filterpy.kalman import KalmanFilter
 
-DANGER_DISTANCE_CM = 300.0
-DANGER_TTC_SEC     = 2.0
-COOLDOWN_FRAMES    = 30
-CONF_THRESHOLD     = 35.0
-FPS                = 30.0
+from config.settings import (
+    CONF_THRESHOLD,
+    COOLDOWN_FRAMES,
+    CRITICAL_DISTANCE_CM,
+    DANGER_DISTANCE_CM,
+    DANGER_TTC_SEC,
+    FPS,
+    MIN_UPDATES_FOR_TTC,
+)
+from src.geometry import is_critical
+from src.kalman import KalmanFilter, q_discrete_white_noise
+from src.logging_config import get_logger
 
-CRITICAL_SIGNS = [
-    'stop sign', 'speed limit', 'no entry', 'traffic light',
-    'yield', 'warning', 'pedestrian', 'school zone', 'sign',
-    'pedestrian crossing'
-]
+log = get_logger(__name__)
+
+SEVERITY_CRITICAL = "CRITICAL"
+SEVERITY_WARNING = "WARNING"
+
+
+@dataclass
+class Alert:
+    """A driver alert ready to be published."""
+
+    event_type: str
+    confidence: float
+    distance: float
+    ttc: float | None
+    severity: str
+    breached: bool
+    track_id: int | None = None
+    speed_kmh: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
 
 class KalmanDistanceFilter:
-    def __init__(self):
-        self.kf = KalmanFilter(dim_x=2, dim_z=1)
-        self.kf.F = np.array([[1, 1], [0, 1]])
-        self.kf.H = np.array([[1, 0]])
-        self.kf.P *= 1000
-        self.kf.R  = np.array([[50]])
-        self.kf.Q  = np.array([[1, 0], [0, 1]])
-        self.initialized = False
+    """Constant-velocity filter over a single track's distance estimate.
 
-    def update(self, raw_distance):
+    State is `[distance_cm, velocity_cm_per_frame]`. Velocity is negative when
+    the object is approaching.
+    """
+
+    def __init__(self, measurement_noise: float = 50.0, process_var: float = 1.0) -> None:
+        self.kf = KalmanFilter(dim_x=2, dim_z=1)
+        self.kf.F = np.array([[1.0, 1.0], [0.0, 1.0]])
+        self.kf.H = np.array([[1.0, 0.0]])
+        self.kf.P *= 500.0
+        self.kf.R = np.array([[measurement_noise]])
+        self.kf.Q = q_discrete_white_noise(dim=2, dt=1.0, var=process_var)
+        self.initialized = False
+        self.updates = 0
+
+    @property
+    def ready(self) -> bool:
+        """Whether the velocity estimate has seen enough data to be trusted."""
+        return self.updates >= MIN_UPDATES_FOR_TTC
+
+    def update(self, raw_distance: float) -> tuple[float, float]:
+        """Fold in a measurement; return `(smoothed_distance, velocity)`."""
+        self.updates += 1
+
         if not self.initialized:
-            self.kf.x = np.array([[raw_distance], [0]])
+            # Seed the state from the first measurement rather than predicting
+            # away from a zero initial state.
+            self.kf.x = np.array([[float(raw_distance)], [0.0]])
             self.initialized = True
+            return float(raw_distance), 0.0
+
         self.kf.predict()
-        self.kf.update(np.array([[raw_distance]]))
-        smoothed = float(self.kf.x[0])
-        velocity = float(self.kf.x[1])
-        return smoothed, velocity
+        self.kf.update(raw_distance)
+        return self.kf.x[0].item(), self.kf.x[1].item()
+
 
 class IntentEngine:
-    def __init__(self):
-        self.filters  = {}
-        self.cooldown = {}
-        self.sample_window = deque(maxlen=60)
+    """Turns a stream of tracked detections into de-duplicated alerts."""
 
-    def _get_filter(self, label):
-        if label not in self.filters:
-            self.filters[label]  = KalmanDistanceFilter()
-            self.cooldown[label] = 0
-        return self.filters[label]
+    def __init__(self, fps: float = FPS, cooldown_frames: int = COOLDOWN_FRAMES) -> None:
+        self.fps = fps if fps > 0 else 30.0
+        self.cooldown_frames = cooldown_frames
+        self._filters: dict[Any, KalmanDistanceFilter] = {}
+        self._cooldown: dict[Any, int] = {}
 
-    def evaluate(self, detection):
-        label    = detection['label'].lower()
-        conf     = detection['conf']
-        distance = detection['distance']
+    @staticmethod
+    def _key(detection: dict[str, Any]) -> Any:
+        """Cooldown and filter state are per *track*, falling back to label.
 
-        self.sample_window.append(label)
+        Keying on the label alone (as an earlier version did) meant a second
+        stop sign entering frame inherited the first one's cooldown and
+        distance filter, so it would be silently suppressed.
+        """
+        track_id = detection.get("track_id")
+        return ("track", track_id) if track_id is not None else ("label", detection["label"].upper())
 
-        if conf < CONF_THRESHOLD or distance is None:
+    def _get_filter(self, key: Any) -> KalmanDistanceFilter:
+        if key not in self._filters:
+            self._filters[key] = KalmanDistanceFilter()
+        return self._filters[key]
+
+    def _compute_ttc(self, distance: float, velocity: float) -> float | None:
+        """Seconds until impact, or `None` if not closing.
+
+        `velocity` is cm/frame and negative when approaching, so closing speed
+        in cm/s is `-velocity * fps`.
+        """
+        if velocity >= -0.5:
+            return None
+        closing_cm_per_sec = -velocity * self.fps
+        if closing_cm_per_sec <= 0:
+            return None
+        return round(distance / closing_cm_per_sec, 2)
+
+    def evaluate(self, detection: dict[str, Any]) -> Alert | None:
+        """Evaluate one tracked detection. Returns an `Alert` or `None`."""
+        label = detection["label"].upper()
+        conf = float(detection.get("conf", 0.0))
+        distance = detection.get("distance")
+        key = self._key(detection)
+
+        # Tick the cooldown down even for frames we would otherwise skip,
+        # otherwise a suppressed track never becomes eligible again.
+        cooling = self._cooldown.get(key, 0)
+        if cooling > 0:
+            self._cooldown[key] = cooling - 1
+
+        if distance is None or conf < CONF_THRESHOLD:
             return None
 
-        cd = self.cooldown.get(label, 0)
-        if cd > 0:
-            self.cooldown[label] = cd - 1
+        # Always feed the filter so its velocity estimate stays current while
+        # the track is in cooldown.
+        distance_filter = self._get_filter(key)
+        smoothed, velocity = distance_filter.update(float(distance))
+
+        # Withhold TTC until the velocity state has converged, otherwise the
+        # first couple of frames produce wild values and fire a spurious
+        # CRITICAL alert while the object is still far away.
+        ttc = self._compute_ttc(smoothed, velocity) if distance_filter.ready else None
+
+        if cooling > 0 or not is_critical(label):
             return None
 
-        kf = self._get_filter(label)
-        smoothed, velocity = kf.update(distance)
-
-        ttc = None
-        if velocity < -0.5:
-            ttc = round(abs(smoothed / (velocity * FPS)), 2)
-
-        is_critical = any(s in label for s in CRITICAL_SIGNS)
         dist_breach = smoothed < DANGER_DISTANCE_CM
-        ttc_breach  = ttc is not None and ttc < DANGER_TTC_SEC
+        ttc_breach = ttc is not None and ttc < DANGER_TTC_SEC
+        if not (dist_breach or ttc_breach):
+            return None
 
-        if is_critical and (dist_breach or ttc_breach):
-            self.cooldown[label] = COOLDOWN_FRAMES
-            confidence = min(99.0, conf + (1 - smoothed / DANGER_DISTANCE_CM) * 20)
-            print(f"[INTENT] {label.upper()} | dist={smoothed:.0f}cm | TTC={ttc}s | conf={confidence:.1f}%")
-            return {
-                'event_type': label.upper(),
-                'confidence': round(confidence, 1),
-                'distance':   round(smoothed, 1),
-                'ttc':        ttc,
-                'breached':   ttc_breach
-            }
+        self._cooldown[key] = self.cooldown_frames
 
-        return None
+        critical = smoothed < CRITICAL_DISTANCE_CM or ttc_breach
+        severity = SEVERITY_CRITICAL if critical else SEVERITY_WARNING
 
-    def get_stochastic_sample(self):
-        return len(self.sample_window)
+        proximity_bonus = max(0.0, 1.0 - smoothed / DANGER_DISTANCE_CM) * 20.0
+        confidence = round(min(99.0, conf + proximity_bonus), 1)
+
+        alert = Alert(
+            event_type=label,
+            confidence=confidence,
+            distance=round(smoothed, 1),
+            ttc=ttc,
+            severity=severity,
+            breached=critical,
+            track_id=detection.get("track_id"),
+            speed_kmh=float(detection.get("speed_kmh", 0.0)),
+        )
+
+        log.info(
+            "ALERT %s id=%s dist=%.0fcm ttc=%ss conf=%.1f%% severity=%s",
+            label, alert.track_id, smoothed, ttc, confidence, severity,
+        )
+        return alert
+
+    def forget(self, track_id: int) -> None:
+        """Drop state for a track that has left the scene."""
+        key = ("track", track_id)
+        self._filters.pop(key, None)
+        self._cooldown.pop(key, None)
+
+    @property
+    def tracked_count(self) -> int:
+        return len(self._filters)

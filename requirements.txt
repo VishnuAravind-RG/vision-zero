@@ -1,10 +1,18 @@
-ultralytics==8.2.18
-opencv-python==4.9.0.80
-numpy==1.26.4
-confluent-kafka==2.4.0
-python-dotenv==1.0.1
-flask==3.0.3
-flask-socketio==5.3.6
-filterpy==1.4.5
-ecdsa==0.19.0
-scipy==1.13.0
+# Runtime dependencies.
+#
+# `filterpy` and `ecdsa` were removed: filterpy is unmaintained (last release
+# 2018) and frequently fails to install on modern Python, and its Kalman
+# filters are now implemented directly in src/kalman.py. `ecdsa` was never
+# imported by any code.
+#
+# scipy is used only for the Hungarian matching step in the tracker; the
+# tracker falls back to greedy matching if it is unavailable.
+
+ultralytics>=8.2,<9
+opencv-python>=4.9,<5
+numpy>=1.26,<3
+scipy>=1.13,<2
+confluent-kafka>=2.4,<3
+python-dotenv>=1.0,<2
+flask>=3.0,<4
+flask-socketio>=5.3,<6
