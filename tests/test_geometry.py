@@ -8,6 +8,7 @@ from src.geometry import (
     event_group,
     in_ego_path,
     is_critical,
+    is_plausible_bbox,
     real_world_width_cm,
 )
 
@@ -118,6 +119,24 @@ class TestEgoPath:
 
     def test_zero_height_frame_does_not_crash(self):
         assert ego_path_half_width(0, self.W, 0, 0.6, 0.14) > 0
+
+
+class TestPlausibleBbox:
+    def test_normal_sized_box_is_plausible(self):
+        assert is_plausible_bbox(120.0, frame_width=640)
+
+    def test_full_frame_box_is_rejected(self):
+        """Regression: a spurious full-frame 'CAR' box reported 2m distance
+        and fired 9 false CRITICAL alerts on real dashcam footage -- each on
+        a fresh track ID since the box rarely survived past min_hits."""
+        assert not is_plausible_bbox(638.0, frame_width=640)
+
+    def test_boundary_is_inclusive(self):
+        assert is_plausible_bbox(544.0, frame_width=640, max_frac=0.85)
+        assert not is_plausible_bbox(545.0, frame_width=640, max_frac=0.85)
+
+    def test_zero_frame_width_does_not_crash(self):
+        assert is_plausible_bbox(100.0, frame_width=0)
 
 
 class TestCriticalClasses:

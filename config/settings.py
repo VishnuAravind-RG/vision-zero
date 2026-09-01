@@ -78,6 +78,11 @@ FPS = _env_float("FPS", 30.0)
 MODEL_PATH = os.getenv("MODEL_PATH", "yolov8n.pt")
 INFERENCE_SIZE = _env_int("INFERENCE_SIZE", 320)
 DETECTION_CONFIDENCE = _env_float("DETECTION_CONFIDENCE", 0.35)
+
+# A detection wider than this fraction of the frame is rejected as implausible
+# rather than treated as an object 1-2m from the lens. See
+# geometry.is_plausible_bbox for the false-positive this catches.
+MAX_BBOX_WIDTH_FRAC = _env_float("MAX_BBOX_WIDTH_FRAC", 0.85)
 SHOW_WINDOW = _env_bool("SHOW_WINDOW", False)
 
 # Pinhole-camera focal length in pixels, used for monocular distance estimation.

@@ -28,6 +28,7 @@ from config.settings import (
     FRAME_HEIGHT,
     FRAME_WIDTH,
     INFERENCE_SIZE,
+    MAX_BBOX_WIDTH_FRAC,
     MODEL_PATH,
     SHOW_WINDOW,
     TRACK_IOU_THRESHOLD,
@@ -42,6 +43,7 @@ from src.geometry import (
     ego_path_half_width,
     estimate_distance_cm,
     in_ego_path,
+    is_plausible_bbox,
 )
 from src.logging_config import get_logger
 from src.sort_tracker import SORTTracker
@@ -174,6 +176,9 @@ class EphemeralExtractor:
 
             xyxy = box.xyxy[0].cpu().numpy()
             bbox_w = float(xyxy[2] - xyxy[0])
+
+            if not is_plausible_bbox(bbox_w, FRAME_WIDTH, MAX_BBOX_WIDTH_FRAC):
+                continue
 
             detections.append({
                 "x1": float(xyxy[0]), "y1": float(xyxy[1]),

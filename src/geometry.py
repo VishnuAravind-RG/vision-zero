@@ -164,6 +164,28 @@ def is_critical(event_label: str) -> bool:
     return event_label.upper() in CRITICAL_EVENTS
 
 
+def is_plausible_bbox(
+    bbox_width_px: float,
+    frame_width: int,
+    max_frac: float = 0.85,
+) -> bool:
+    """Reject boxes that span an implausible fraction of the frame width.
+
+    A real object edge-to-edge across the whole sensor means the camera is
+    essentially touching it -- outside any scenario a forward-facing dashcam
+    encounters. In practice this pattern shows up from glare, a windshield
+    reflection, or a washed-out sky misclassified at low confidence: on the
+    demo footage, a full-frame "CAR" box reported a 2m distance and fired a
+    false CRITICAL alert nine separate times, each with a fresh track ID
+    (min_hits confirms a track after 2 frames, and the spurious box rarely
+    survives longer than that). Filtering by size at the detection stage stops
+    it before it ever reaches the tracker.
+    """
+    if frame_width <= 0:
+        return True
+    return bbox_width_px <= max_frac * frame_width
+
+
 def ego_path_half_width(
     y: float,
     frame_width: int,
