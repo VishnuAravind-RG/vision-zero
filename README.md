@@ -35,9 +35,9 @@ python scripts/run_video.py assets/dashcam.ogv --start 2650 --max-frames 500
 Measured result on that clip (CPU, Python 3.11, YOLOv8n @ 320px):
 
 ```
-Processed 500 frames in 22.5s (22.2 FPS)
-Tracked detections by class: {'CAR': 862, 'PEDESTRIAN': 94, 'TRAFFIC LIGHT': 81}
-Alerts raised: 37   (WARNING 22, CRITICAL 15)
+Processed 500 frames in 18.8s (26.5 FPS)
+Tracked detections by class: {'CAR': 758, 'PEDESTRIAN': 94, 'TRAFFIC LIGHT': 81}
+Alerts raised: 28   (WARNING 22, CRITICAL 6)
 ```
 
 A single lead vehicle tracked continuously as it is approached — one stable ID, monotonically closing distance, coherent TTC:
@@ -78,7 +78,7 @@ python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\act
 
 # Core logic only -- no torch, no OpenCV. Installs in seconds.
 pip install -r requirements-dev.txt
-pytest                                              # 82 tests
+pytest                                              # 105 tests
 
 # Watch the full alerting pipeline run on simulated approaches
 python scripts/road_simulator.py --scenarios 3 --no-kafka --fast
@@ -101,6 +101,14 @@ make kafka                               # Kafka + Zookeeper via Docker
 make dashboard                           # http://localhost:5000
 make run                                 # edge pipeline (needs a camera)
 ```
+
+> **Windows note.** `pip install -r requirements.txt` pulls in `torch` (via `ultralytics`), which ships with
+> deeply nested asset paths. If your clone sits far down a long path — commonly inside a synced OneDrive
+> folder — the install can fail with `WinError 206: The filename or extension is too long`, even though
+> `requirements-dev.txt` installs fine. If you hit this, create the virtual environment somewhere short
+> instead (e.g. `C:\venvs\vision-zero`) and point your editor/terminal at that interpreter; the project
+> itself doesn't need to live there, only the `.venv`. `make` also isn't available in a stock PowerShell —
+> either run the command each target expands to directly (see `Makefile`), or use it from Git Bash/WSL.
 
 Demo the integrity check without a camera:
 
@@ -188,12 +196,12 @@ This detects corruption and forgery in transit. It is **a message authentication
 ## Testing
 
 ```bash
-make test          # 82 tests
+make test          # 105 tests
 make cov           # with coverage report
 make lint          # ruff
 ```
 
-Core-logic coverage: `geometry` 100%, `intent_engine` 99%, `kalman` 97%, `sort_tracker` 96%.
+Core-logic coverage: `geometry` 100%, `intent_engine` 98%, `kalman` 97%, `sort_tracker` 96%.
 
 The suite needs only numpy + python-dotenv, so it runs in CI in seconds without downloading torch. CI additionally runs the whole suite **without scipy** installed, to prove the tracker's greedy-matching fallback works.
 
@@ -247,6 +255,9 @@ It has since been repaired. Bugs found and fixed during that pass:
 | Detector confidence overwritten with a hardcoded `80.0` | Real scores discarded |
 | Wrong-way check had no cooldown | Flooded the topic while motion persisted |
 | Alert thresholds of 300cm/150cm | Physically meaningless for a vehicle |
+| Every visible vehicle raised an alert, with no lane/path awareness | 154 tracked cars on one clip, all "collision warnings" |
+| Closing speed differenced raw monocular distance; noise scales with range² | 250+ km/h reported for parked traffic |
+| No sanity check on detection box size | A full-frame glare artifact read as "car, 2m away" — 9 false `CRITICAL` alerts on the demo clip |
 | `filterpy` (unmaintained since 2018) and unused `ecdsa` | Frequent install failures |
 
 Dead modules from the abandoned assault-detection version were removed, and the "zero-knowledge" claim was corrected to an honest description of the HMAC scheme.
