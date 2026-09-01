@@ -5,6 +5,8 @@ broker is reachable) the egress must keep working and log alerts rather than
 crashing the detection pipeline.
 """
 
+import itertools
+
 import pytest
 
 from config.settings import FLEET_TOPIC, MAPS_TOPIC
@@ -63,7 +65,19 @@ class TestAlertContent:
         assert payload["track_id"] == 12
         assert payload["breached"] is False
 
-    def test_each_alert_gets_a_distinct_timestamp_and_proof(self, egress):
+    def test_each_alert_gets_a_distinct_timestamp_and_proof(self, egress, monkeypatch):
+        """Regression: on a fast machine, two real time.time() calls back to
+        back can round to the identical string, making this test flaky rather
+        than actually verifying distinctness.
+
+        `time` is a shared module singleton, so patching it here also affects
+        stdlib `logging`'s internal timestamping for the log line `fire_alert`
+        emits -- an infinite counter is used rather than a fixed 2-item
+        iterator so any incidental extra calls don't raise StopIteration.
+        """
+        ticking_clock = (1000.0 + i * 0.001 for i in itertools.count())
+        monkeypatch.setattr("src.kafka_egress.time.time", lambda: next(ticking_clock))
+
         first = egress.fire_alert(camera_id="cam", event_type="STOP SIGN")
         second = egress.fire_alert(camera_id="cam", event_type="STOP SIGN")
         assert first["timestamp"] != second["timestamp"]

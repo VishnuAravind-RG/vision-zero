@@ -5,6 +5,10 @@
 
 A distributed computer-vision driver-assistance pipeline: it detects traffic signs from a live camera feed, tracks each one across frames, estimates distance and time-to-collision, and streams cryptographically tamper-evident alerts to a live dashboard over Kafka.
 
+![VISION-ZERO tracking a lead vehicle on real dashcam footage, showing the ego-path corridor, live distance, closing speed, and severity-colored bounding boxes](docs/demo.gif)
+
+*Running on real public-domain dashcam footage — not simulated. Full write-up in [Demo](#demo) below.*
+
 ---
 
 ## What It Does
