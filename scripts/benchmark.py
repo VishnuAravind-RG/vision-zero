@@ -5,6 +5,11 @@
     python scripts/benchmark.py --calibrate 220 148 75
         (known distance cm, measured pixel width, real object width cm)
 
+Repeat --calibrate for measurements taken with the same camera and resolution.
+Example: --calibrate 200 150 50 --calibrate 300 100 50 --calibrate 400 100 50
+The median is 600 px. The final observation differs by 33.3%. Remeasure it
+before using the estimate. The spread describes agreement, not ground truth.
+
 Numbers quoted in the README were produced with this script; re-run it on your
 own hardware rather than trusting them.
 """
@@ -12,6 +17,8 @@ own hardware rather than trusting them.
 from __future__ import annotations
 
 import argparse
+import logging
+import math
 import os
 import statistics
 import sys
@@ -21,10 +28,10 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 import numpy as np  # noqa: E402
 
-from src.logging_config import configure_logging, get_logger  # noqa: E402
+from src.logging_config import configure_logging  # noqa: E402
 from src.sort_tracker import SORTTracker  # noqa: E402
 
-log = get_logger("benchmark")
+log = logging.getLogger("benchmark")
 
 
 def _summarise(name: str, samples_ms: list[float]) -> None:
@@ -92,13 +99,31 @@ def bench_detection(frames: int = 60, model_path: str | None = None,
     _summarise(f"YOLO @ {imgsz}px", samples)
 
 
-def calibrate(known_distance_cm: float, pixel_width: float, real_width_cm: float) -> None:
-    """Derive focal length from one measurement of a known object.
+def calibration_report(samples):
+    """Return the median focal length and each sample's relative deviation."""
+    estimates = []
+    for index, (distance, pixels, width) in enumerate(samples, start=1):
+        if not all(math.isfinite(x) and x > 0 for x in (distance, pixels, width)):
+            raise ValueError(f"Sample {index} needs three positive finite measurements")
+        focal = pixels * distance / width
+        if not math.isfinite(focal) or round(focal, 1) <= 0:
+            raise ValueError(f"Sample {index} yields an unusable focal length")
+        estimates.append(focal)
+    if not estimates:
+        raise ValueError("At least one measurement is required")
+    median = statistics.median(estimates)
+    if not math.isfinite(median):
+        raise ValueError("Focal length is out of range")
+    return median, [100 * (value / median - 1) for value in estimates]
 
-    Place an object of known width at a known distance, measure its width in
-    pixels in the frame, and pass all three here.
-    """
-    focal = (pixel_width * known_distance_cm) / real_width_cm
+
+def calibrate(known_distance_cm: float, pixel_width: float, real_width_cm: float, *more) -> None:
+    """Keep the single measurement API and accept additional measurement triples."""
+    focal, errors = calibration_report([(known_distance_cm, pixel_width, real_width_cm), *more])
+    if more:
+        for number, error in enumerate(errors, 1):
+            log.info("Sample %d relative to median: %+.1f%%", number, error)
+        log.info("Median absolute deviation: %.1f%%", statistics.median(map(abs, errors)))
     log.info("Focal length: %.1f px", focal)
     log.info("Set FOCAL_LENGTH_PX=%.1f in your .env", focal)
 
@@ -112,17 +137,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", default=None)
     parser.add_argument("--tracker-only", action="store_true",
                         help="Skip detection (no model download required)")
-    parser.add_argument("--calibrate", nargs=3, type=float, metavar=("DIST_CM", "PX_W", "REAL_W"),
-                        help="Compute focal length from a known measurement")
+    parser.add_argument("--calibrate", action="append", nargs=3, type=float, metavar=("DIST_CM", "PX_W", "REAL_W"),
+                        help="Repeat for each observation at the same image resolution")
     return parser.parse_args()
 
 
 def main() -> int:
-    configure_logging()
     args = parse_args()
+    configure_logging(level=os.getenv("LOG_LEVEL", "INFO") if args.calibrate else None)
 
     if args.calibrate:
-        calibrate(*args.calibrate)
+        try:
+            calibrate(*args.calibrate[0], *args.calibrate[1:])
+        except ValueError as exc:
+            log.error("%s", exc)
+            return 2
         return 0
 
     log.info("Running benchmarks (hardware-dependent; re-run locally)")
