@@ -23,6 +23,8 @@ distance unless a width is registered in `REAL_WORLD_WIDTH_CM`.
 
 from __future__ import annotations
 
+import math
+
 # Canonical event names for the classes stock COCO weights can detect.
 COCO_TARGET_CLASSES: dict[str, str] = {
     # Signage
@@ -152,11 +154,17 @@ def estimate_distance_cm(
 
     Returns `None` when the estimate would be meaningless.
     """
+    if not math.isfinite(bbox_width_px) or not math.isfinite(focal_length_px):
+        return None
     if bbox_width_px <= 0 or focal_length_px <= 0:
         return None
 
     width_cm = real_world_width_cm(event_label)
-    return round((width_cm * focal_length_px) / bbox_width_px, 1)
+    distance = (width_cm * focal_length_px) / bbox_width_px
+    if not math.isfinite(distance):
+        return None
+    rounded = round(distance, 1)
+    return rounded if rounded > 0 else None
 
 
 def is_critical(event_label: str) -> bool:
@@ -174,13 +182,11 @@ def is_plausible_bbox(
     A real object edge-to-edge across the whole sensor means the camera is
     essentially touching it -- outside any scenario a forward-facing dashcam
     encounters. In practice this pattern shows up from glare, a windshield
-    reflection, or a washed-out sky misclassified at low confidence: on the
-    demo footage, a full-frame "CAR" box reported a 2m distance and fired a
-    false CRITICAL alert nine separate times, each with a fresh track ID
-    (min_hits confirms a track after 2 frames, and the spurious box rarely
-    survives longer than that). Filtering by size at the detection stage stops
-    it before it ever reaches the tracker.
+    reflection, or a washed-out sky misclassified at low confidence. A full-frame box can
+    imply a dangerously short range. Filter it before the tracker assigns an ID.
     """
+    if not math.isfinite(bbox_width_px) or bbox_width_px <= 0:
+        return False
     if frame_width <= 0:
         return True
     return bbox_width_px <= max_frac * frame_width
@@ -225,6 +231,8 @@ def in_ego_path(
     road -- against a perspective corridor.
     """
     x1, y1, x2, y2 = bbox[0], bbox[1], bbox[2], bbox[3]
+    if not all(math.isfinite(value) for value in (x1, y1, x2, y2)):
+        return False
     centre_x = (x1 + x2) / 2.0
     base_y = max(y1, y2)
 
