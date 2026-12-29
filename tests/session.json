@@ -1,0 +1,5 @@
+[
+  {"ts":"10:00:01","sign":"STOP SIGN","track_id":0,"ttc":2.5,"breached":false},
+  {"ts":"10:00:03","sign":"STOP SIGN","track_id":0,"ttc":0,"breached":true},
+  {"ts":"10:00:04","sign":"YIELD","track_id":10,"ttc":null,"breached":true}
+]

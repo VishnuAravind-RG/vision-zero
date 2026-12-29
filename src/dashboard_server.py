@@ -46,6 +46,7 @@ DASHBOARD_HTML = """
 <!DOCTYPE html>
 <html>
 <head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VISION-ZERO — Traffic Sign ADAS</title>
 <style>
 * { margin:0; padding:0; box-sizing:border-box; }
@@ -112,11 +113,21 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
 .logp { flex:1; overflow-y:auto; padding:8px 14px; background:#0a0a0f; }
 .ll { font-size:10px; color:#444; padding:3px 0; border-bottom:1px solid #0f0f0f; }
 .ll.a { color:#f39c12; } .ll.b { color:#e74c3c; font-weight:bold; }
+.ctrls, .header { flex-wrap:wrap; gap:8px; }
+.btn:focus-visible { outline:3px solid #ffb648; }
+@media (max-width:800px) {
+  body, .main, .left, .right { height:auto; overflow:visible; }
+  .main { flex-direction:column; }
+  .right { width:100%; }
+  .hud { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .btn { padding:10px; font-size:13px; }
+}
 </style>
 </head>
 <body>
 <div class="header">
   <div class="logo">VISION<span>-ZERO</span> ADAS</div>
+  <a class="btn" target="_blank" rel="noopener" href="{{ url_for('static', filename='audit.html') }}">Review exported alerts (new tab)</a>
   <div class="live"><div class="dot"></div>LIVE — SORT TRACKING | KALMAN TTC | HMAC AUDIT</div>
 </div>
 <div class="main">
@@ -152,7 +163,7 @@ canvas#road { display:block; width:100%; flex-shrink:0; }
       <span id="worker-stats" style="font-size:10px;color:#666">—</span>
       <button class="btn" id="bexp" onclick="exportSession()">Export audit</button>
       {% else %}
-      <label>Speed</label>
+      <label for="sp">Speed</label>
       <input type="range" id="sp" min="1" max="5" value="2" step="1">
       <span id="sp-o">2x</span>
       <button class="btn" id="bp">Pause</button>
@@ -261,8 +272,8 @@ function addCard(data){
   }
   d.innerHTML=`
     <div class="ksign ${sev==='CRITICAL'?'r':''}">${data.sign} ${tidStr}</div>
-    <div class="krow"><span class="kk">Distance</span><span class="kv">${data.dist?Math.round(data.dist)+'cm':'—'}</span></div>
-    <div class="krow"><span class="kk">TTC</span><span class="kv">${data.ttc?data.ttc.toFixed(1)+'s':'N/A'}</span></div>
+    <div class="krow"><span class="kk">Distance</span><span class="kv">${Number.isFinite(data.dist)?Math.round(data.dist)+'cm':'—'}</span></div>
+    <div class="krow"><span class="kk">TTC</span><span class="kv">${Number.isFinite(data.ttc)?data.ttc.toFixed(1)+'s':'N/A'}</span></div>
     <div class="krow"><span class="kk">Speed</span><span class="kv">${data.speed||0} km/h</span></div>
     <div class="krow"><span class="kk">Confidence</span><span class="kv">${data.conf}%</span></div>
     <div class="kproof">${proofTxt}</div>
@@ -294,6 +305,7 @@ function exportSession(){
   const blob=new Blob([JSON.stringify(sessionLog,null,2)],{type:'application/json'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download='vision_zero_audit_'+Date.now()+'.json'; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 
 const confCtx = document.getElementById('conf-chart').getContext('2d');

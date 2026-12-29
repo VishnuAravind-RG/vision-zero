@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>Session review · Vision Zero</title>
+<style>
+body {background:#101620;color:#eaf1f7;font:1rem/1.5 system-ui;max-width:64rem;margin:auto;padding:1rem}
+h1 {margin:0}
+input,button {font:inherit;max-width:100%;padding:.5rem;box-sizing:border-box}
+input[type=file] {display:block}
+fieldset,nav {display:flex;flex-wrap:wrap;gap:1rem;align-items:center}
+fieldset {min-width:0;margin:1rem 0;border:1px solid #617688}
+label {min-width:0}
+:focus-visible {outline:3px solid #ffb648;outline-offset:3px}
+section {overflow:auto;margin-bottom:1rem}
+table {width:100%;border-collapse:collapse;text-align:left}
+th,td {border-bottom:1px solid #42546b;padding:.55rem;min-width:4rem;overflow-wrap:anywhere}
+th,#status {color:#85dfd7}
+</style>
+<script defer src="audit.js"></script>
+</head>
+<body>
+<main>
+<h1>Session review</h1>
+<p>Open a Vision Zero dashboard export. Processing stays in this tab.
+Recorded alerts may include simulated or rejected events. This viewer does not verify them.</p>
+<label>Audit JSON (up to 10 MB and 50,000 rows)
+<input id="file" type="file" accept=".json,application/json"></label>
+<fieldset id="filters" disabled>
+<legend>Filter alerts</legend>
+<label>Sign contains <input type="search" id="sign"></label>
+<label>Exact track ID <input type="search" id="track"></label>
+<label><input type="checkbox" id="breach"> Breaches only</label>
+</fieldset>
+<p role="status" id="status">Choose a session to begin.</p>
+<section tabindex="0" aria-label="Alerts in export order">
+<table>
+<thead><tr><th>Row</th><th>Time</th><th>Sign</th><th>Track</th><th>Time to collision</th><th>Breach</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+</section>
+<nav aria-label="Alert pages">
+<button id="previous" disabled>Previous</button><button id="next" disabled>Next</button>
+</nav>
+</main>
+</body>
+</html>

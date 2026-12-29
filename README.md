@@ -71,6 +71,31 @@ corridor are tracked and drawn muted but never raise an alert.
 
 ---
 
+## Review an exported drive offline
+
+Open [the viewer](src/static/audit.html) from a local checkout in a modern
+browser. Keep `audit.js` beside the HTML file. No server, model or Kafka
+is needed for this example.
+
+1. Choose [tests/session.json](tests/session.json), a three-alert synthetic export.
+2. Enter `stop` for the sign and `0` for the track. Select **Breaches only**.
+3. Expect **Showing 1–1 of 1 matches (3 total)** and row 2, STOP SIGN,
+   track 0, time to collision 0.0 s. Clear the filters to restore all rows.
+
+For your own session, select **Export audit** on the running dashboard,
+then **Review exported alerts (new tab)** and choose the downloaded JSON.
+The viewer reads dashboard arrays only, up to 10 MB and 50,000 entries.
+It preserves export order and shows 25 rows per page. A dash means the
+field was unavailable. A failed selection clears prior results.
+This is a local inspection tool. A recorded breach may be simulated or
+rejected. The viewer does not authenticate events.
+
+Run the parser and control tests with Node.js 20+ from the repository root.
+
+```sh
+node --test tests/audit.test.js
+```
+
 ## Quick Start
 
 You do **not** need a camera or a GPU to see this work.
